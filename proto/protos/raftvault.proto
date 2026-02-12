@@ -2,6 +2,54 @@ syntax = "proto3";
 
 package raftvault;
 
+// ---------------------------
+// Common error model
+// ---------------------------
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  INVALID_ARGUMENT = 1;
+  NOT_LEADER = 2;
+  STALE_TERM = 3;
+  TX_NOT_FOUND = 4;
+  LOCK_CONFLICT = 5;
+  INSUFFICIENT_FUNDS = 6;
+  INTERNAL = 7;
+  TIMEOUT = 8;
+}
+
+message ErrorDetail {
+  ErrorCode code = 1;
+  string message = 2;
+  bool retriable = 3;
+}
+
+// ---------------------------
+// Shared transaction types
+// ---------------------------
+message TxIdentity {
+  string tx_id = 1;
+  uint64 raft_index = 2;
+  uint64 raft_term = 3;
+}
+
+message Transfer {
+  string tx_id = 1;
+  uint64 from_account = 2;
+  uint64 to_account = 3;
+  uint64 amount = 4;
+  uint64 client_id = 5;
+  uint64 serial_number = 6;
+}
+
+enum Decision {
+  DECISION_UNSPECIFIED = 0;
+  COMMIT = 1;
+  ABORT = 2;
+}
+
+// ---------------------------
+// Phase 0 health RPC
+// ---------------------------
 message HealthCheckRequest {
   string service = 1;
 }
@@ -15,4 +63,130 @@ message HealthCheckResponse {
 
 service Health {
   rpc Check(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+// ---------------------------
+// Raft RPCs (cross-DC)
+// ---------------------------
+message RaftLogEntry {
+  uint64 index = 1;
+  uint64 term = 2;
+  Transfer transfer = 3;
+}
+
+message RequestVoteRequest {
+  uint64 term = 1;
+  uint64 candidate_id = 2;
+  uint64 last_log_index = 3;
+  uint64 last_log_term = 4;
+}
+
+message RequestVoteResponse {
+  uint64 term = 1;
+  bool vote_granted = 2;
+  ErrorDetail error = 3;
+}
+
+message AppendEntriesRequest {
+  uint64 term = 1;
+  uint64 leader_id = 2;
+  uint64 prev_log_index = 3;
+  uint64 prev_log_term = 4;
+  repeated RaftLogEntry entries = 5;
+  uint64 leader_commit = 6;
+}
+
+message AppendEntriesResponse {
+  uint64 term = 1;
+  bool success = 2;
+  uint64 match_index = 3;
+  ErrorDetail error = 4;
+}
+
+service RaftRpc {
+  rpc RequestVote(RequestVoteRequest) returns (RequestVoteResponse);
+  rpc AppendEntries(AppendEntriesRequest) returns (AppendEntriesResponse);
+}
+
+// ---------------------------
+// 2PC RPCs (intra-DC)
+// ---------------------------
+message PrepareRequest {
+  TxIdentity id = 1;
+  Transfer tx = 2;
+  uint64 prepare_deadline_unix_ms = 3;
+}
+
+message PrepareResponse {
+  TxIdentity id = 1;
+  bool yes = 2;
+  string reason = 3;
+  ErrorDetail error = 4;
+}
+
+message DecideRequest {
+  TxIdentity id = 1;
+  Decision decision = 2;
+  uint64 leader_term = 3;
+}
+
+message DecideResponse {
+  TxIdentity id = 1;
+  bool applied = 2;
+  ErrorDetail error = 3;
+}
+
+service ShardRpc {
+  rpc Prepare(PrepareRequest) returns (PrepareResponse);
+  rpc Decide(DecideRequest) returns (DecideResponse);
+}
+
+// ---------------------------
+// Client API
+// ---------------------------
+message SubmitTransferRequest {
+  Transfer transfer = 1;
+}
+
+message SubmitTransferResponse {
+  bool accepted = 1;
+  TxIdentity id = 2;
+  ErrorDetail error = 3;
+}
+
+message QueryBalanceRequest {
+  uint64 account_id = 1;
+}
+
+message BalanceSnapshot {
+  uint64 node_id = 1;
+  uint64 dc_id = 2;
+  uint64 account_id = 3;
+  uint64 balance = 4;
+}
+
+message QueryBalanceResponse {
+  repeated BalanceSnapshot snapshots = 1;
+  ErrorDetail error = 2;
+}
+
+message QueryDatastoreRequest {
+  uint64 node_id = 1;
+}
+
+message TxRecord {
+  TxIdentity id = 1;
+  Decision decision = 2;
+  uint64 committed_at_unix_ms = 3;
+}
+
+message QueryDatastoreResponse {
+  repeated TxRecord records = 1;
+  ErrorDetail error = 2;
+}
+
+service ClientApi {
+  rpc SubmitTransfer(SubmitTransferRequest) returns (SubmitTransferResponse);
+  rpc QueryBalance(QueryBalanceRequest) returns (QueryBalanceResponse);
+  rpc QueryDatastore(QueryDatastoreRequest) returns (QueryDatastoreResponse);
 }

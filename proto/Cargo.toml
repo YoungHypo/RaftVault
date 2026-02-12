@@ -6,6 +6,7 @@ build = "build.rs"
 
 [dependencies]
 prost.workspace = true
+thiserror.workspace = true
 tonic.workspace = true
 
 [build-dependencies]
