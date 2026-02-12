@@ -1,2 +1,5 @@
 /target
 /docs
+
+.DS_Store
+.idea

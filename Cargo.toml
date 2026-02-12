@@ -1,6 +1,25 @@
-[package]
-name = "RaftVault"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+members = [
+    "common",
+    "proto",
+    "coordinator",
+    "shard",
+    "tests",
+]
+resolver = "2"
 
-[dependencies]
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+prost = "0.13"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tokio-stream = "0.1"
+tonic = { version = "0.12", features = ["transport"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

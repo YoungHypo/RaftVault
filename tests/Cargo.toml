@@ -1,0 +1,13 @@
+[package]
+name = "raftvault-tests"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+common = { path = "../common" }
+coordinator = { path = "../coordinator" }
+proto = { path = "../proto" }
+shard = { path = "../shard" }
+tokio.workspace = true
+tonic.workspace = true
