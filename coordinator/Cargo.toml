@@ -7,6 +7,10 @@ edition.workspace = true
 anyhow.workspace = true
 common = { path = "../common" }
 proto = { path = "../proto" }
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tonic.workspace = true
 tracing.workspace = true

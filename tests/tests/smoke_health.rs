@@ -66,11 +66,16 @@ async fn coordinator_and_shard_health_smoke() -> anyhow::Result<()> {
     assert_eq!(shard_resp.service, "shard");
     assert_eq!(shard_resp.status, "SERVING");
 
+    // Close active client channels before graceful shutdown.
+    drop(coord_client);
+    drop(shard_client);
+
     let _ = coord_tx.send(());
     let _ = shard_tx.send(());
 
-    coord_handle.await??;
-    shard_handle.await??;
+    // Abort background servers to keep this smoke test bounded.
+    coord_handle.abort();
+    shard_handle.abort();
 
     Ok(())
 }

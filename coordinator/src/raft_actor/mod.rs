@@ -1,0 +1,288 @@
+//! RaftActor: Core state machine for a single Raft node.
+//!
+//! This module implements the Raft consensus protocol as a single-threaded actor.
+//! All state modifications happen sequentially through the `run()` method, ensuring
+//! consistency without requiring complex locking mechanisms.
+
+mod client_path;
+mod election;
+mod persist;
+mod replication;
+mod rpc_client;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use common::config::NodeConfig;
+use proto::raftvault::{Decision, ErrorCode, ErrorDetail, RaftLogEntry, TxRecord};
+use tokio::sync::mpsc;
+
+use crate::types::{ElectionState, PersistState, RaftCommand, Role};
+
+/// RaftActor is the core state machine for a Raft node.
+/// It handles all Raft protocol logic including:
+/// - Leader election
+/// - Log replication
+/// - Client request handling
+///
+/// The actor runs in a single task, processing commands sequentially from its
+/// receiver channel. This ensures thread-safety without explicit locking.
+pub(crate) struct RaftActor {
+    /// Local node configuration (node_id, address, etc.)
+    config: NodeConfig,
+
+    /// Map of peer node_id to their gRPC address.
+    /// Used for sending RPC requests to other Raft nodes.
+    peers: HashMap<u64, String>,
+
+    /// Path to persist Raft state (term, voted_for, log).
+    /// Used for surviving node restarts.
+    storage_path: PathBuf,
+
+    /// Sender for sending commands back to ourselves.
+    /// Used by spawned tasks to send responses back to the actor.
+    tx: mpsc::Sender<RaftCommand>,
+
+    /// Receiver for receiving commands from CoordinatorService and other tasks.
+    /// The actor processes commands sequentially from this channel.
+    rx: mpsc::Receiver<RaftCommand>,
+
+    /// Current role in Raft protocol (Follower, Candidate, or Leader).
+    role: Role,
+
+    /// Current term number. Incremented on election start or when receiving
+    /// a higher term from another node.
+    current_term: u64,
+
+    /// Node ID that we voted for in the current term.
+    /// None means we haven't voted yet in this term.
+    voted_for: Option<u64>,
+
+    /// Log entries. Each entry contains a command and the term when it was created.
+    /// Indexed from 1, entry at index 0 is always empty (sentinel).
+    log: Vec<RaftLogEntry>,
+
+    /// Highest log index that has been committed (applied to state machine).
+    /// Entries with index <= commit_index are considered committed.
+    commit_index: u64,
+
+    /// Highest log index that has been applied to the local state machine.
+    /// Used to track progress and avoid re-applying entries.
+    last_applied: u64,
+
+    /// Real commit timestamp per log index (unix ms).
+    /// Populated when commit_index advances.
+    committed_at_unix_ms_by_index: HashMap<u64, u64>,
+
+    /// Current leader's node ID, if known.
+    /// None means leader is unknown (we are Follower or Candidate).
+    leader_id: Option<u64>,
+
+    /// Deadline for starting an election.
+    /// If current time exceeds this deadline without receiving valid RPCs,
+    /// we will start a new election.
+    election_deadline: std::time::Instant,
+
+    /// Election state when we are a Candidate.
+    /// None when we are not currently campaigning for leadership.
+    /// Contains: current term, set of nodes that have granted our vote.
+    election: Option<ElectionState>,
+
+    /// For each peer, the next log index to send to that peer.
+    /// Only used when this node is the Leader.
+    next_index: HashMap<u64, u64>,
+
+    /// For each peer, the highest log index known to be replicated on that peer.
+    /// Only used when this node is the Leader.
+    match_index: HashMap<u64, u64>,
+}
+
+impl RaftActor {
+    /// Create a new RaftActor with the given configuration and persisted state.
+    ///
+    /// # Arguments
+    /// * `config` - Local node configuration
+    /// * `peers` - Map of peer node IDs to their addresses
+    /// * `storage_path` - Path for persisting Raft state
+    /// * `tx` - Channel sender for sending commands back to this actor
+    /// * `rx` - Channel receiver for receiving commands
+    /// * `persisted` - Previously persisted Raft state (term, voted_for, log)
+    pub(crate) fn new(
+        config: NodeConfig,
+        peers: HashMap<u64, String>,
+        storage_path: PathBuf,
+        tx: mpsc::Sender<RaftCommand>,
+        rx: mpsc::Receiver<RaftCommand>,
+        persisted: PersistState,
+    ) -> Self {
+        // Convert persisted log entries to RaftLogEntry format
+        let log = persisted.log.into_iter().map(|e| e.into()).collect::<Vec<_>>();
+        Self {
+            config,
+            peers,
+            storage_path,
+            tx,
+            rx,
+            role: Role::Follower,  // Start as Follower by default
+            current_term: persisted.current_term,
+            voted_for: persisted.voted_for,
+            log,
+            commit_index: 0,
+            last_applied: 0,
+            leader_id: None,
+            election_deadline: Self::next_deadline(300),  // Default 300ms election timeout
+            election: None,
+            next_index: HashMap::new(),
+            match_index: HashMap::new(),
+            committed_at_unix_ms_by_index: persisted.committed_at_unix_ms_by_index,
+        }
+    }
+
+    /// Main event loop for the RaftActor.
+    /// Processes commands sequentially from the receiver channel.
+    ///
+    /// This is the core of the Actor pattern:
+    /// - Receive a command
+    /// - Process it based on command type
+    /// - Update state
+    /// - Publish debug state
+    /// - Repeat
+    ///
+    /// The loop exits when the receiver channel is closed (disconnected).
+    pub(crate) async fn run(mut self) -> Result<()> {
+        // Initialize election deadline on startup
+        self.reset_election_deadline();
+
+        // Main event loop: process commands one at a time
+        while let Some(command) = self.rx.recv().await {
+            match command {
+                // Handle RequestVote RPC from Candidate
+                RaftCommand::RpcRequestVote { request, reply } => {
+                    let response = self.on_request_vote(request).await;
+                    let _ = reply.send(response);
+                }
+
+                // Handle AppendEntries RPC from Leader
+                RaftCommand::RpcAppendEntries { request, reply } => {
+                    let response = self.on_append_entries(request).await;
+                    let _ = reply.send(response);
+                }
+
+                // Handle VoteResponse from a peer (after we sent RequestVote)
+                RaftCommand::VoteResponse {
+                    peer_id,
+                    term,
+                    granted,
+                } => {
+                    if let Err(err) = self.on_vote_response(peer_id, term, granted).await {
+                        tracing::warn!(node_id = self.config.node_id, error = %err, "vote response handling failed");
+                    }
+                }
+
+                // Handle AppendResponse from a peer (after we sent AppendEntries)
+                RaftCommand::AppendResponse {
+                    peer_id,
+                    term,
+                    success,
+                    match_index,
+                } => {
+                    if let Err(err) = self
+                        .on_append_response(peer_id, term, success, match_index)
+                        .await
+                    {
+                        tracing::warn!(node_id = self.config.node_id, error = %err, "append response handling failed");
+                    }
+                }
+
+                // Election timeout tick: check if we need to start election
+                RaftCommand::TickElection => {
+                    // Only start election if not already Leader and timeout expired
+                    if self.role != Role::Leader && std::time::Instant::now() >= self.election_deadline {
+                        if let Err(err) = self.start_election().await {
+                            tracing::warn!(node_id = self.config.node_id, error = %err, "election start failed");
+                        }
+                    }
+                }
+
+                // Heartbeat tick: send empty AppendEntries to all peers (if Leader)
+                RaftCommand::TickHeartbeat => {
+                    if self.role == Role::Leader {
+                        self.broadcast_append_entries().await;
+                    }
+                }
+
+                // Handle client request to submit a transfer
+                RaftCommand::SubmitTransfer { transfer, reply } => {
+                    let result = self.on_submit_transfer(transfer).await;
+                    let _ = reply.send(result);
+                }
+
+                // Handle client request to query all committed transactions
+                RaftCommand::QueryDatastore { reply } => {
+                    let mut records = Vec::new();
+
+                    // Iterate through committed log entries
+                    for entry in self
+                        .log
+                        .iter()
+                        .filter(|entry| entry.index <= self.commit_index)
+                    {
+                        records.push(TxRecord {
+                            id: Some(proto::raftvault::TxIdentity {
+                                tx_id: entry
+                                    .transfer
+                                    .as_ref()
+                                    .map(|t| t.tx_id.clone())
+                                    .unwrap_or_else(|| format!("log-{}", entry.index)),
+                                raft_index: entry.index,
+                                raft_term: entry.term,
+                            }),
+                            decision: Decision::Commit as i32,
+                            committed_at_unix_ms: self
+                                .committed_at_unix_ms_by_index
+                                .get(&entry.index)
+                                .copied()
+                                .unwrap_or(0),
+                        });
+                    }
+                    let _ = reply.send(records);
+                }
+            }
+
+            // After processing each command, update debug state for monitoring
+            self.publish_debug_state().await;
+        }
+
+        Ok(())
+    }
+}
+
+/// Create an ErrorDetail for stale term situation.
+/// This is returned when a peer's term is lower than our current term.
+pub(super) fn stale_term_error(current_term: u64) -> ErrorDetail {
+    ErrorDetail {
+        code: ErrorCode::StaleTerm as i32,
+        message: format!("stale term; current term is {current_term}"),
+        retriable: true,
+    }
+}
+
+/// Create an ErrorDetail for internal errors.
+pub(super) fn internal_error(err: anyhow::Error) -> ErrorDetail {
+    ErrorDetail {
+        code: ErrorCode::Internal as i32,
+        message: err.to_string(),
+        retriable: true,
+    }
+}
+
+/// Get current Unix timestamp in milliseconds.
+/// Used for recording when transactions were committed.
+pub(super) fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}

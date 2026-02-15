@@ -1,65 +1,107 @@
-use std::future::Future;
-use std::net::SocketAddr;
+mod raft_actor;
+mod runtime;
+mod service;
+mod storage;
+mod types;
 
-use anyhow::{Context, Result};
-use common::config::NodeConfig;
-use proto::raftvault::health_server::{Health, HealthServer};
-use proto::raftvault::{HealthCheckRequest, HealthCheckResponse};
-use tonic::{Request, Response, Status};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
-#[derive(Clone)]
-struct CoordinatorHealthService {
-    config: NodeConfig,
+use proto::domain::TransferCommand;
+use proto::raftvault::{ErrorCode, ErrorDetail};
+use tokio::sync::{mpsc, oneshot};
+
+pub use runtime::{run, run_with_options_and_shutdown, run_with_shutdown};
+pub use types::{CoordinatorOptions, DebugState};
+use types::RaftCommand;
+
+/// Query the debug state of a Raft node.
+/// This allows external code to inspect the current state of a running node.
+pub async fn debug_state(node_id: u64) -> Option<DebugState> {
+    let map = debug_state_map().get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+    let guard = map.lock().await;
+    guard.get(&node_id).cloned()
 }
 
-#[tonic::async_trait]
-impl Health for CoordinatorHealthService {
-    async fn check(
-        &self,
-        _request: Request<HealthCheckRequest>,
-    ) -> Result<Response<HealthCheckResponse>, Status> {
-        let reply = HealthCheckResponse {
-            service: "coordinator".to_string(),
-            status: "SERVING".to_string(),
-            node_id: self.config.node_id,
-            dc_id: self.config.dc_id,
-        };
-        Ok(Response::new(reply))
-    }
-}
-
-pub async fn run_with_shutdown<F>(config: NodeConfig, shutdown: F) -> Result<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    let addr: SocketAddr = config
-        .addr()
-        .parse()
-        .with_context(|| format!("invalid coordinator bind address: {}", config.addr()))?;
-
-    let svc = CoordinatorHealthService {
-        config: config.clone(),
+/// Submit a transfer request to a specific Raft node.
+/// This is a debug/testing API that bypasses normal client channels.
+pub async fn debug_submit_transfer(
+    node_id: u64,
+    transfer: TransferCommand,
+) -> Result<proto::raftvault::TxIdentity, ErrorDetail> {
+    // Get the sender for the specified node
+    let sender = {
+        let map = sender_map().get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+        let guard = map.lock().await;
+        guard.get(&node_id).cloned()
     };
 
-    tracing::info!(
-        node_id = config.node_id,
-        dc_id = config.dc_id,
-        addr = %addr,
-        "starting coordinator health service"
-    );
+    // Check if the node exists
+    let Some(sender) = sender else {
+        return Err(ErrorDetail {
+            code: ErrorCode::Internal as i32,
+            message: format!("node {node_id} sender not found"),
+            retriable: true,
+        });
+    };
 
-    tonic::transport::Server::builder()
-        .add_service(HealthServer::new(svc))
-        .serve_with_shutdown(addr, shutdown)
+    // Create a oneshot channel for receiving the response
+    let (tx, rx) = oneshot::channel();
+
+    // Send the submit transfer command to the RaftActor
+    sender
+        .send(RaftCommand::SubmitTransfer {
+            transfer,
+            reply: tx,
+        })
         .await
-        .context("coordinator server stopped with error")?;
+        .map_err(|_| ErrorDetail {
+            code: ErrorCode::Internal as i32,
+            message: "raft actor unavailable".to_string(),
+            retriable: true,
+        })?;
 
-    Ok(())
+    // Wait for and return the result
+    rx.await.map_err(|_| ErrorDetail {
+        code: ErrorCode::Internal as i32,
+        message: "failed to receive submit result".to_string(),
+        retriable: true,
+    })?
 }
 
-pub async fn run(config: NodeConfig) -> Result<()> {
-    run_with_shutdown(config, async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await
+/// Remove a node's sender from the global map.
+/// Called during node shutdown to clean up resources.
+pub(crate) async fn remove_sender(node_id: u64) {
+    let map = sender_map().get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+    let mut guard = map.lock().await;
+    guard.remove(&node_id);
+}
+
+/// Remove a node's debug state from the global map.
+/// Called during node shutdown to clean up resources.
+pub(crate) async fn remove_debug_state(node_id: u64) {
+    let map = debug_state_map().get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+    let mut guard = map.lock().await;
+    guard.remove(&node_id);
+}
+
+/// Get the global sender map.
+/// This map stores mpsc::Sender for each running Raft node,
+/// allowing external code to send commands to specific nodes.
+pub(crate) fn sender_map()
+-> &'static OnceLock<tokio::sync::Mutex<HashMap<u64, mpsc::Sender<RaftCommand>>>> {
+    // Static variable: initialized once and lives for the entire program
+    static SENDERS: OnceLock<tokio::sync::Mutex<HashMap<u64, mpsc::Sender<RaftCommand>>>> =
+        OnceLock::new();
+    &SENDERS
+}
+
+/// Get the global debug state map.
+/// This map stores DebugState for each running Raft node,
+/// allowing external code to query node status.
+pub(crate) fn debug_state_map() -> &'static OnceLock<tokio::sync::Mutex<HashMap<u64, DebugState>>>
+{
+    // Static variable: initialized once and lives for the entire program
+    static STATES: OnceLock<tokio::sync::Mutex<HashMap<u64, DebugState>>> = OnceLock::new();
+    &STATES
 }

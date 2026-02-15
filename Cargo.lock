@@ -151,7 +151,11 @@ dependencies = [
  "anyhow",
  "common",
  "proto",
+ "rand",
+ "serde",
+ "serde_json",
  "tokio",
+ "tokio-util",
  "tonic",
  "tracing",
 ]
@@ -771,6 +775,7 @@ dependencies = [
  "coordinator",
  "proto",
  "shard",
+ "tempfile",
  "tokio",
  "tonic",
 ]

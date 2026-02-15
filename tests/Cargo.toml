@@ -9,5 +9,6 @@ common = { path = "../common" }
 coordinator = { path = "../coordinator" }
 proto = { path = "../proto" }
 shard = { path = "../shard" }
+tempfile.workspace = true
 tokio.workspace = true
 tonic.workspace = true
