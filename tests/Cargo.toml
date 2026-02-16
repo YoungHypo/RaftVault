@@ -12,3 +12,4 @@ shard = { path = "../shard" }
 tempfile.workspace = true
 tokio.workspace = true
 tonic.workspace = true
+tracing.workspace = true
