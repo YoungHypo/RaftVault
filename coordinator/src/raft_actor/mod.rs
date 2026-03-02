@@ -12,10 +12,10 @@ mod rpc_client;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use common::config::NodeConfig;
+use common::time::now_unix_ms;
 use proto::raftvault::{Decision, ErrorCode, ErrorDetail, RaftLogEntry, TxRecord};
 use tokio::sync::mpsc;
 
@@ -276,13 +276,4 @@ pub(super) fn internal_error(err: anyhow::Error) -> ErrorDetail {
         message: err.to_string(),
         retriable: true,
     }
-}
-
-/// Get current Unix timestamp in milliseconds.
-/// Used for recording when transactions were committed.
-pub(super) fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
