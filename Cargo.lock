@@ -149,6 +149,7 @@ name = "coordinator"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "common",
  "proto",
  "rand",
@@ -771,6 +772,7 @@ name = "raftvault-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "common",
  "coordinator",
  "proto",

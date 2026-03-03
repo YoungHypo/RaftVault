@@ -2,6 +2,7 @@ mod raft_actor;
 mod runtime;
 mod service;
 mod storage;
+pub mod twopc;
 mod types;
 
 use std::collections::HashMap;

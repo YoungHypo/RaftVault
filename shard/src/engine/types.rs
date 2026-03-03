@@ -1,34 +1,9 @@
 use std::collections::HashMap;
 
 use proto::domain::{TransferCommand, TxIdentity};
+pub use proto::domain::TxKey;
 
 use super::error::EngineError;
-
-/// TxKey uniquely identifies a transaction within the shard.
-/// 
-/// The combination of tx_id, raft_index, and raft_term ensures that
-/// each distinct transaction proposal has a unique key, even if the
-/// same transaction ID is reused after a crash.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TxKey {
-    /// Unique transaction identifier from the client
-    pub tx_id: String,
-    /// Raft log index at which this transaction was proposed
-    pub raft_index: u64,
-    /// Raft term when this transaction was proposed
-    pub raft_term: u64,
-}
-
-/// Converts a TxIdentity to a TxKey for use as a map key.
-impl From<&TxIdentity> for TxKey {
-    fn from(value: &TxIdentity) -> Self {
-        Self {
-            tx_id: value.tx_id.clone(),
-            raft_index: value.raft_index,
-            raft_term: value.raft_term,
-        }
-    }
-}
 
 /// PreparedRecord represents a transaction that has completed the prepare phase.
 /// 
