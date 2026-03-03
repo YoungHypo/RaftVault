@@ -19,6 +19,8 @@ impl RaftActor {
                 success: false,
                 match_index: self.last_log_index(),
                 error: Some(stale_term_error(self.current_term)),
+                twopc_vote_yes: false,
+                twopc_reason: "stale term".to_string(),
             };
         }
 
@@ -43,6 +45,8 @@ impl RaftActor {
                 success: false,
                 match_index: self.last_log_index(),
                 error: None,
+                twopc_vote_yes: false,
+                twopc_reason: "log mismatch (prev > ours)".to_string(),
             };
         }
 
@@ -62,12 +66,15 @@ impl RaftActor {
                     success: false,
                     match_index: self.last_log_index(),
                     error: None,
+                    twopc_vote_yes: false,
+                    twopc_reason: "log term mismatch".to_string(),
                 };
             }
         }
 
         // Step 6: Append new log entries from Leader
         // This is the actual log replication
+        let mut appended_new = false;
         if !request.entries.is_empty() {
             for incoming in &request.entries {
                 let target = incoming.index as usize - 1;
@@ -76,14 +83,64 @@ impl RaftActor {
                     if existing.term != incoming.term {
                         self.log.truncate(target);
                         self.log.push(incoming.clone());
+                        appended_new = true;
                     }
                 } else {
                     // No conflict - just append new entry
                     self.log.push(incoming.clone());
+                    appended_new = true;
                 }
             }
             // Persist updated log after replication
-            self.persist_state().await.ok();
+            if appended_new {
+                self.persist_state().await.ok();
+            }
+        }
+
+        // Step 6.5: Run 2PC Prepare for newly appended transactions.
+        // Even if Raft log replication succeeds (success = true), the business logic (2PC)
+        // might still reject the transaction (e.g., due to insufficient funds or lock conflicts).
+        let mut twopc_vote_yes = true;
+        let mut twopc_reason = "success".to_string();
+
+        if appended_new {
+            for entry in &request.entries {
+                if let Some(transfer) = &entry.transfer {
+                    let id = proto::domain::TxIdentity {
+                        tx_id: transfer.tx_id.clone(),
+                        raft_index: entry.index,
+                        raft_term: entry.term,
+                    };
+                    
+                    // Convert proto Transfer to domain TransferCommand
+                    let xfer_cmd = match proto::domain::TransferCommand::try_from(transfer.clone()) {
+                        Ok(cmd) => cmd,
+                        Err(e) => {
+                            twopc_vote_yes = false;
+                            twopc_reason = format!("invalid transfer format: {:?}", e);
+                            break;
+                        }
+                    };
+
+                    // The follower executes the 2PC Prepare phase locally and piggybacks its vote
+                    // (twopc_vote_yes) onto the Raft AppendEntriesResponse.
+                    match self.twopc.participants_for(&xfer_cmd) {
+                        Ok(participants) => {
+                            let result = self.twopc.run_prepare_round(&id, &xfer_cmd, &participants).await;
+                            if !result.all_yes {
+                                twopc_vote_yes = false;
+                                twopc_reason = result.reason;
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            twopc_vote_yes = false;
+                            twopc_reason = e.message;
+                            break;
+                        }
+                    }
+                }
+            }
         }
 
         // Step 7: Update commit index if Leader committed more entries
@@ -101,12 +158,16 @@ impl RaftActor {
             self.persist_state().await.ok();
         }
 
-        // Step 8: Return success response
+        // Step 8: Return success response with 2PC vote.
+        // The `success` flag purely means "Raft log was replicated consistently".
+        // The `twopc_vote_yes` flag indicates whether the local Shard permitted the transaction.
         AppendEntriesResponse {
             term: self.current_term,
             success: true,
             match_index: self.last_log_index(),
             error: None,
+            twopc_vote_yes,
+            twopc_reason,
         }
     }
 
@@ -119,6 +180,8 @@ impl RaftActor {
         term: u64,
         success: bool,
         match_index: u64,
+        twopc_vote_yes: bool,
+        twopc_reason: String,
     ) -> Result<()> {
         // Step 1: Only Leader should handle append responses
         if self.role != Role::Leader {
@@ -134,10 +197,22 @@ impl RaftActor {
         // Step 3: If Follower accepted the log entries (success = true)
         if success {
             // Update match_index: highest log index known to be replicated on this peer
-            self.match_index.insert(peer_id, match_index);
-            // Update next_index: next log index to send to this peer
-            self.next_index.insert(peer_id, match_index + 1);
-            // Try to advance commit index based on majority replication
+            let old_match_index = self.match_index.get(&peer_id).copied().unwrap_or(0);
+            if match_index > old_match_index {
+                self.match_index.insert(peer_id, match_index);
+                self.next_index.insert(peer_id, match_index + 1);
+                
+                // Process 2PC votes for newly replicated entries
+                for idx in old_match_index + 1..=match_index {
+                    if twopc_vote_yes {
+                        self.twopc_votes_yes.entry(idx).or_default().insert(peer_id);
+                    } else {
+                        self.twopc_votes_no.entry(idx).or_default().insert(peer_id);
+                        tracing::warn!(peer=peer_id, index=idx, reason=%twopc_reason, "peer voted NO for 2PC prepare");
+                    }
+                }
+            }
+            // Try to advance commit index and make 2PC decisions based on majority replication
             self.advance_commit_index().await;
         } else {
             // Step 4: If Follower rejected (log inconsistency), decrement next_index and retry
@@ -216,6 +291,8 @@ impl RaftActor {
                             term: response.term,
                             success: response.success,
                             match_index: response.match_index,
+                            twopc_vote_yes: response.twopc_vote_yes,
+                            twopc_reason: response.twopc_reason,
                         })
                         .await;
                 }
@@ -252,19 +329,86 @@ impl RaftActor {
                 .get((n - 1) as usize)
                 .map(|entry| entry.term == self.current_term)
                 .unwrap_or(false);
+
+            // Check if majority of DC returned YES for 2PC and no DC returned NO
+            // 1) Raft ensures majority `replicated` to safely record the attempt.
+            // 2) 2PC ensures ZERO explicit rejections (`no_count == 0`) and majority YES before Committing.
+            let mut twopc_passed = true;
+            let mut explicit_no = false;
+            let mut decision_made = false;
+            let mut final_decision = proto::raftvault::Decision::Commit;
             
-            // If majority replicated AND entry is from current term, commit it
-            if replicated >= self.majority() && same_term {
+            if let Some(_transfer) = &self.log.get((n - 1) as usize).unwrap().transfer {
+                let yes_count = 1 + self.twopc_votes_yes.get(&n).map(|m| m.len()).unwrap_or(0); // Leader always YES locally first
+                let no_count = self.twopc_votes_no.get(&n).map(|m| m.len()).unwrap_or(0);
+                
+                if no_count > 0 {
+                    explicit_no = true;
+                    twopc_passed = false;
+                } else if yes_count < self.majority() {
+                    twopc_passed = false;
+                }
+                
+                // If even a single follower explicitly rejected the operation (e.g. Insufficient Funds),
+                // the overall transaction decision is forced to Abort, overriding the successful log replication.
+                if explicit_no {
+                    decision_made = true;
+                    final_decision = proto::raftvault::Decision::Abort;
+                } else if twopc_passed {
+                    decision_made = true;
+                    final_decision = proto::raftvault::Decision::Commit;
+                }
+            } else {
+                decision_made = true;
+                final_decision = proto::raftvault::Decision::Commit;
+            }
+
+            // If majority replicated AND entry is from current term, AND 2pc decided
+            if replicated >= self.majority() && same_term && decision_made {
                 let old_commit_index = self.commit_index;
                 self.commit_index = n;
                 self.last_applied = n;
                 let committed_at = now_unix_ms();
+                
+                // Update decision in log
+                let mut xfer_cmd_opt = None;
+                let mut tx_id_opt = None;
+                
+                if let Some(entry) = self.log.get_mut((n - 1) as usize) {
+                    entry.decision = final_decision as i32;
+                    if let Some(transfer) = &entry.transfer {
+                        xfer_cmd_opt = proto::domain::TransferCommand::try_from(transfer.clone()).ok();
+                        tx_id_opt = Some(proto::domain::TxIdentity {
+                            tx_id: transfer.tx_id.clone(),
+                            raft_index: entry.index,
+                            raft_term: entry.term,
+                        });
+                    }
+                }
+
                 for index in old_commit_index + 1..=self.commit_index {
                     self.committed_at_unix_ms_by_index
                         .entry(index)
                         .or_insert(committed_at);
                 }
                 self.persist_state().await.ok();
+                
+                // Once the logical decision (Commit/Abort) is persistently written as the final ruling 
+                // in the Raft log, the Leader asynchronously broadcasts the Decide RPC to all participating
+                // Shards, unlocking their resources and applying the ledger mutations.
+                if let (Some(xfer_cmd), Some(tx_id)) = (xfer_cmd_opt, tx_id_opt) {
+                    if let Ok(participants) = self.twopc.participants_for(&xfer_cmd) {
+                        let twopc_clone = self.twopc.clone();
+                        tokio::spawn(async move {
+                            twopc_clone.broadcast_decision(&tx_id, final_decision.into(), &participants).await;
+                        });
+                    }
+                }
+                
+                // Also trigger cleanup of tracking maps
+                self.twopc_votes_yes.remove(&n);
+                self.twopc_votes_no.remove(&n);
+                
                 break;  // Found the highest commit index, stop searching
             }
         }

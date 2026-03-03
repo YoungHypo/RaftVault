@@ -32,6 +32,7 @@ impl RaftActor {
         let entry = RaftLogEntry {
             index,
             term: self.current_term,
+            decision: proto::raftvault::Decision::Unspecified as i32,
             transfer: Some(proto::raftvault::Transfer {
                 tx_id: transfer.tx_id.clone(),
                 from_account: transfer.from_account,
@@ -42,8 +43,34 @@ impl RaftActor {
             }),
         };
 
+        // Step 2.5: Execute 2PC Prepare locally as the leader
+        let tx_identity = proto::domain::TxIdentity {
+            tx_id: transfer.tx_id.clone(),
+            raft_index: index,
+            raft_term: self.current_term,
+        };
+
+        match self.twopc.participants_for(&transfer) {
+            Ok(participants) => {
+                let prepare_res = self.twopc.run_prepare_round(&tx_identity, &transfer, &participants).await;
+                if !prepare_res.all_yes {
+                    return Err(ErrorDetail {
+                        code: ErrorCode::Internal as i32,
+                        message: format!("Local leader 2PC prepare failed: {}", prepare_res.reason),
+                        retriable: prepare_res.retriable_failure,
+                    });
+                }
+            }
+            Err(e) => {
+                return Err(e);
+            }
+        }
+
         // Step 3: Append entry to local log
         self.log.push(entry);
+        
+        // Record leader's own vote
+        self.twopc_votes_yes.entry(index).or_default().insert(self.config.node_id);
         
         // Step 4: Persist log to disk (survive restarts)
         self.persist_state().await.map_err(internal_error)?;

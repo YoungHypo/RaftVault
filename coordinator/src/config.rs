@@ -10,6 +10,7 @@ pub struct CoordinatorOptions {
     pub config: NodeConfig,
     pub peers: HashMap<u64, String>,
     pub storage_path: PathBuf,
+    pub twopc_options: crate::twopc::TwoPhaseOptions,
 }
 
 impl CoordinatorOptions {
@@ -29,6 +30,7 @@ impl CoordinatorOptions {
             config,
             peers,
             storage_path,
+            twopc_options: crate::twopc::TwoPhaseOptions::default(),
         })
     }
 }

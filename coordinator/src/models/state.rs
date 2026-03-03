@@ -6,6 +6,8 @@ pub struct PersistLogEntry {
     pub index: u64,
     pub term: u64,
     pub transfer: Option<PersistTransfer>,
+    #[serde(default)]
+    pub decision: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

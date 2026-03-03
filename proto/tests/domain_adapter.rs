@@ -45,6 +45,7 @@ fn append_entries_proto_serialization_round_trip() {
         entries: vec![raftvault::RaftLogEntry {
             index: 10,
             term: 3,
+            decision: 0,
             transfer: Some(raftvault::Transfer {
                 tx_id: "tx-102".to_string(),
                 from_account: 200,

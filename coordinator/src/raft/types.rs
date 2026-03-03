@@ -43,6 +43,8 @@ pub enum RaftCommand {
         term: u64,
         success: bool,
         match_index: u64,
+        twopc_vote_yes: bool,
+        twopc_reason: String,
     },
     TickElection,
     TickHeartbeat,
@@ -60,6 +62,7 @@ impl From<PersistLogEntry> for RaftLogEntry {
         Self {
             index: value.index,
             term: value.term,
+            decision: value.decision.unwrap_or(0),
             transfer: value.transfer.map(|t| proto::raftvault::Transfer {
                 tx_id: t.tx_id,
                 from_account: t.from_account,
@@ -77,6 +80,7 @@ impl From<RaftLogEntry> for PersistLogEntry {
         Self {
             index: value.index,
             term: value.term,
+            decision: Some(value.decision),
             transfer: value.transfer.map(|t| crate::models::state::PersistTransfer {
                 tx_id: t.tx_id,
                 from_account: t.from_account,

@@ -47,6 +47,15 @@ pub async fn spawn_node(
     addresses: &[(u64, String)],
     storage_path: PathBuf,
 ) -> Result<RunningNode> {
+    spawn_node_with_twopc(node_id, addresses, storage_path, coordinator::twopc::TwoPhaseOptions::default()).await
+}
+
+pub async fn spawn_node_with_twopc(
+    node_id: u64,
+    addresses: &[(u64, String)],
+    storage_path: PathBuf,
+    twopc_options: coordinator::twopc::TwoPhaseOptions,
+) -> Result<RunningNode> {
     let addr = addresses
         .iter()
         .find(|(id, _)| *id == node_id)
@@ -70,6 +79,7 @@ pub async fn spawn_node(
         config,
         peers,
         storage_path,
+        twopc_options,
     };
     let (tx, rx) = oneshot::channel::<()>();
     let join = tokio::spawn(async move {

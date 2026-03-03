@@ -72,6 +72,7 @@ message RaftLogEntry {
   uint64 index = 1;
   uint64 term = 2;
   Transfer transfer = 3;
+  Decision decision = 4;
 }
 
 message RequestVoteRequest {
@@ -101,6 +102,8 @@ message AppendEntriesResponse {
   bool success = 2;
   uint64 match_index = 3;
   ErrorDetail error = 4;
+  bool twopc_vote_yes = 5;
+  string twopc_reason = 6;
 }
 
 service RaftRpc {

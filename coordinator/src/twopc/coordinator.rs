@@ -201,7 +201,7 @@ impl TwoPhaseCoordinator {
     /// # Returns
     /// * `Ok(Vec<String>)` - List of shard addresses that participate
     /// * `Err(ErrorDetail)` - If either account is not mapped to a shard
-    fn participants_for(&self, transfer: &TransferCommand) -> Result<Vec<String>, ErrorDetail> {
+    pub fn participants_for(&self, transfer: &TransferCommand) -> Result<Vec<String>, ErrorDetail> {
         // Look up the shard for the source account
         let from = self
             .options
@@ -237,7 +237,7 @@ impl TwoPhaseCoordinator {
     /// 
     /// Sends prepare requests to all participant shards and collects their votes.
     /// The round fails immediately if any participant votes "no" or has a non-retriable error.
-    async fn run_prepare_round(
+    pub async fn run_prepare_round(
         &self,
         id: &TxIdentity,
         transfer: &TransferCommand,
@@ -321,7 +321,7 @@ impl TwoPhaseCoordinator {
     /// 
     /// Sends decide requests to all participants and counts acknowledgments.
     /// Failures are logged but don't stop the broadcast to remaining participants.
-    async fn broadcast_decision(
+    pub async fn broadcast_decision(
         &self,
         id: &TxIdentity,
         decision: Decision,
@@ -397,7 +397,7 @@ impl TwoPhaseCoordinator {
     /// * `last_error` - Error message if any
     /// * `decision` - Final decision if any
     /// * `attempts` - Number of attempts (optional)
-    async fn upsert_status(
+    pub async fn upsert_status(
         &self,
         key: &TxKey,
         state: TxState,

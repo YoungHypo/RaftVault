@@ -18,6 +18,8 @@ use crate::raft::actor::RaftActor;
 use crate::raft::storage::load_persist_state;
 use crate::raft::types::RaftCommand;
 use crate::models::state::DebugState;
+use crate::twopc::{TwoPhaseCoordinator, TwoPhaseOptions, GrpcShardTransport};
+use std::sync::Arc;
 
 /// Entry point to run coordinator with config loaded from environment variables.
 /// Wraps run_with_options_and_shutdown for convenience.
@@ -83,6 +85,11 @@ where
         );
     }
 
+    // Step 5.5: Create TwoPhaseCoordinator
+    let twopc_options = options.twopc_options.clone();
+    let transport = Arc::new(GrpcShardTransport::default());
+    let coordinator = Arc::new(TwoPhaseCoordinator::new(twopc_options, transport));
+
     // Step 6: Create RaftActor with persisted state and channel endpoints
     // RaftActor runs the core Raft state machine (election, replication, etc.)
     let actor = RaftActor::new(
@@ -92,6 +99,7 @@ where
         tx.clone(),
         rx,
         persisted,
+        coordinator,
     );
     // Spawn RaftActor as a background task - it will run independently
     let actor_task = tokio::spawn(async move { actor.run().await });

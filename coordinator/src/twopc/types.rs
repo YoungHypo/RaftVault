@@ -81,7 +81,7 @@ pub struct TwoPhaseOutcome {
 
 /// Result of a single prepare round.
 #[derive(Debug)]
-pub(crate) struct PrepareRound {
+pub struct PrepareRound {
     pub all_yes: bool,
     pub retriable_failure: bool,
     pub reason: String,

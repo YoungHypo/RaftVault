@@ -98,6 +98,16 @@ pub(crate) struct RaftActor {
     /// For each peer, the highest log index known to be replicated on that peer.
     /// Only used when this node is the Leader.
     match_index: HashMap<u64, u64>,
+
+    /// TwoPhase Commit Coordinator for local shards
+    pub(crate) twopc: std::sync::Arc<crate::twopc::TwoPhaseCoordinator>,
+
+    /// Tracker for 2PC YES votes per log index. Map: `log_index` -> `HashSet<peer_id>`
+    /// If an index collects majority YES votes, it can be decided as Commit.
+    pub(crate) twopc_votes_yes: HashMap<u64, std::collections::HashSet<u64>>,
+    
+    /// Tracker for explicitly failed 2PC votes per log index.
+    pub(crate) twopc_votes_no: HashMap<u64, std::collections::HashSet<u64>>,
 }
 
 impl RaftActor {
@@ -110,6 +120,7 @@ impl RaftActor {
     /// * `tx` - Channel sender for sending commands back to this actor
     /// * `rx` - Channel receiver for receiving commands
     /// * `persisted` - Previously persisted Raft state (term, voted_for, log)
+    /// * `twopc` - TwoPhaseCoordinator module instance
     pub(crate) fn new(
         config: NodeConfig,
         peers: HashMap<u64, String>,
@@ -117,6 +128,7 @@ impl RaftActor {
         tx: mpsc::Sender<RaftCommand>,
         rx: mpsc::Receiver<RaftCommand>,
         persisted: PersistState,
+        twopc: std::sync::Arc<crate::twopc::TwoPhaseCoordinator>,
     ) -> Self {
         // Convert persisted log entries to RaftLogEntry format
         let log = persisted.log.into_iter().map(|e: crate::models::state::PersistLogEntry| e.into()).collect::<Vec<_>>();
@@ -138,6 +150,9 @@ impl RaftActor {
             next_index: HashMap::new(),
             match_index: HashMap::new(),
             committed_at_unix_ms_by_index: persisted.committed_at_unix_ms_by_index,
+            twopc,
+            twopc_votes_yes: HashMap::new(),
+            twopc_votes_no: HashMap::new(),
         }
     }
 
@@ -188,9 +203,11 @@ impl RaftActor {
                     term,
                     success,
                     match_index,
+                    twopc_vote_yes,
+                    twopc_reason,
                 } => {
                     if let Err(err) = self
-                        .on_append_response(peer_id, term, success, match_index)
+                        .on_append_response(peer_id, term, success, match_index, twopc_vote_yes, twopc_reason)
                         .await
                     {
                         tracing::warn!(node_id = self.config.node_id, error = %err, "append response handling failed");
