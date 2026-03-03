@@ -7,7 +7,7 @@ use rand::Rng;
 
 use super::rpc_client::request_vote_rpc;
 use super::{RaftActor, stale_term_error};
-use crate::types::{ElectionState, RaftCommand, Role};
+use crate::raft::types::{ElectionState, RaftCommand, Role};
 
 impl RaftActor {
     /// Handle incoming RequestVote RPC from a candidate.

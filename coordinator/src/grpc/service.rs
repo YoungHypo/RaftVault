@@ -12,7 +12,7 @@ use proto::raftvault::{
 use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
 
-use crate::types::RaftCommand;
+use crate::raft::types::RaftCommand;
 
 #[derive(Clone)]
 pub(crate) struct CoordinatorService {

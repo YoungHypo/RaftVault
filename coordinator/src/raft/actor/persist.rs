@@ -8,8 +8,9 @@ use anyhow::Result;
 
 use super::RaftActor;
 use crate::debug_state_map;
-use crate::storage;
-use crate::types::{DebugState, Role};
+use crate::raft::storage;
+use crate::models::state::DebugState;
+use crate::raft::types::Role;
 
 impl RaftActor {
     /// Persist Raft state to disk.

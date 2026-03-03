@@ -1,0 +1,90 @@
+use std::collections::HashSet;
+
+use proto::domain::TransferCommand;
+use proto::raftvault::{
+    AppendEntriesRequest, AppendEntriesResponse, RaftLogEntry, RequestVoteRequest,
+    RequestVoteResponse, TxRecord,
+};
+use tokio::sync::oneshot;
+use anyhow::Result;
+
+use crate::models::state::PersistLogEntry;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    Follower,
+    Candidate,
+    Leader,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ElectionState {
+    pub term: u64,
+    pub granted: HashSet<u64>,
+}
+
+#[derive(Debug)]
+pub enum RaftCommand {
+    RpcRequestVote {
+        request: RequestVoteRequest,
+        reply: oneshot::Sender<RequestVoteResponse>,
+    },
+    RpcAppendEntries {
+        request: AppendEntriesRequest,
+        reply: oneshot::Sender<AppendEntriesResponse>,
+    },
+    VoteResponse {
+        peer_id: u64,
+        term: u64,
+        granted: bool,
+    },
+    AppendResponse {
+        peer_id: u64,
+        term: u64,
+        success: bool,
+        match_index: u64,
+    },
+    TickElection,
+    TickHeartbeat,
+    SubmitTransfer {
+        transfer: TransferCommand,
+        reply: oneshot::Sender<Result<proto::raftvault::TxIdentity, proto::raftvault::ErrorDetail>>,
+    },
+    QueryDatastore {
+        reply: oneshot::Sender<Vec<TxRecord>>,
+    },
+}
+
+impl From<PersistLogEntry> for RaftLogEntry {
+    fn from(value: PersistLogEntry) -> Self {
+        Self {
+            index: value.index,
+            term: value.term,
+            transfer: value.transfer.map(|t| proto::raftvault::Transfer {
+                tx_id: t.tx_id,
+                from_account: t.from_account,
+                to_account: t.to_account,
+                amount: t.amount,
+                client_id: t.client_id,
+                serial_number: t.serial_number,
+            }),
+        }
+    }
+}
+
+impl From<RaftLogEntry> for PersistLogEntry {
+    fn from(value: RaftLogEntry) -> Self {
+        Self {
+            index: value.index,
+            term: value.term,
+            transfer: value.transfer.map(|t| crate::models::state::PersistTransfer {
+                tx_id: t.tx_id,
+                from_account: t.from_account,
+                to_account: t.to_account,
+                amount: t.amount,
+                client_id: t.client_id,
+                serial_number: t.serial_number,
+            }),
+        }
+    }
+}

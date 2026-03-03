@@ -3,7 +3,7 @@ use proto::raftvault::{AppendEntriesRequest, AppendEntriesResponse};
 
 use super::rpc_client::append_entries_rpc;
 use super::{RaftActor, now_unix_ms, stale_term_error};
-use crate::types::{RaftCommand, Role};
+use crate::raft::types::{RaftCommand, Role};
 
 impl RaftActor {
     /// Handle AppendEntries RPC from Leader (log replication + heartbeat).

@@ -19,7 +19,8 @@ use common::time::now_unix_ms;
 use proto::raftvault::{Decision, ErrorCode, ErrorDetail, RaftLogEntry, TxRecord};
 use tokio::sync::mpsc;
 
-use crate::types::{ElectionState, PersistState, RaftCommand, Role};
+use crate::models::state::PersistState;
+use crate::raft::types::{ElectionState, RaftCommand, Role};
 
 /// RaftActor is the core state machine for a Raft node.
 /// It handles all Raft protocol logic including:
@@ -118,7 +119,7 @@ impl RaftActor {
         persisted: PersistState,
     ) -> Self {
         // Convert persisted log entries to RaftLogEntry format
-        let log = persisted.log.into_iter().map(|e| e.into()).collect::<Vec<_>>();
+        let log = persisted.log.into_iter().map(|e: crate::models::state::PersistLogEntry| e.into()).collect::<Vec<_>>();
         Self {
             config,
             peers,

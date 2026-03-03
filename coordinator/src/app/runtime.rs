@@ -11,12 +11,13 @@ use proto::raftvault::raft_rpc_server::RaftRpcServer;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::raft_actor::RaftActor;
-use crate::sender_map;
-use crate::service::CoordinatorService;
-use crate::storage::load_persist_state;
-use crate::types::{CoordinatorOptions, DebugState, RaftCommand};
-use crate::{debug_state_map, remove_debug_state, remove_sender};
+use crate::app::registry::{debug_state_map, remove_debug_state, remove_sender, sender_map};
+use crate::config::CoordinatorOptions;
+use crate::grpc::service::CoordinatorService;
+use crate::raft::actor::RaftActor;
+use crate::raft::storage::load_persist_state;
+use crate::raft::types::RaftCommand;
+use crate::models::state::DebugState;
 
 /// Entry point to run coordinator with config loaded from environment variables.
 /// Wraps run_with_options_and_shutdown for convenience.
@@ -59,7 +60,7 @@ where
     // Use scoped block to ensure lock is released immediately after insert
     {
         let map = sender_map().get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
-        let mut guard = map.lock().await;
+        let mut guard: tokio::sync::MutexGuard<'_, HashMap<u64, mpsc::Sender<RaftCommand>>> = map.lock().await;
         guard.insert(options.config.node_id, tx.clone());
     }
 
@@ -67,7 +68,7 @@ where
     // This allows external code to query the node's current state (role, term, etc.)
     {
         let map = debug_state_map().get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
-        let mut guard = map.lock().await;
+        let mut guard: tokio::sync::MutexGuard<'_, HashMap<u64, DebugState>> = map.lock().await;
         guard.insert(
             options.config.node_id,
             DebugState {

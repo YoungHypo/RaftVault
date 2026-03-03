@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use proto::raftvault::RaftLogEntry;
 use std::collections::HashMap;
 
-use crate::types::PersistState;
+use crate::models::state::PersistState;
 
 pub(crate) async fn load_persist_state(path: &Path) -> Result<PersistState> {
     if !tokio::fs::try_exists(path).await.unwrap_or(false) {

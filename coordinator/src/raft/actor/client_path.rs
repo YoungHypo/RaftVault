@@ -2,7 +2,7 @@ use proto::domain::TransferCommand;
 use proto::raftvault::{ErrorCode, ErrorDetail, RaftLogEntry};
 
 use super::{RaftActor, internal_error};
-use crate::types::Role;
+use crate::raft::types::Role;
 
 impl RaftActor {
     /// Handle client SubmitTransfer request.
