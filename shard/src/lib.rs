@@ -12,6 +12,26 @@ use proto::raftvault::{
     PrepareResponse,
 };
 use tonic::{Request, Response, Status};
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
+use std::collections::HashMap;
+
+/// Global map for ShardEngine handles for debug/testing purposes
+pub fn debug_shard_map() -> &'static OnceLock<Mutex<HashMap<u64, ShardEngineHandle>>> {
+    static SHARDS: OnceLock<Mutex<HashMap<u64, ShardEngineHandle>>> = OnceLock::new();
+    &SHARDS
+}
+
+/// Helper function to fetch account balances directly for testing logic
+pub async fn debug_balance(node_id: u64, account_id: u64) -> Option<u64> {
+    if let Some(map) = debug_shard_map().get() {
+        let guard = map.lock().await;
+        if let Some(engine) = guard.get(&node_id) {
+            return engine.balance_of(account_id).await;
+        }
+    }
+    None
+}
 
 pub mod engine;
 
@@ -180,6 +200,9 @@ where
     let sweep_interval = Duration::from_millis(default_lease_sweep_interval_ms());
     let reaper = engine.clone().spawn_lease_reaper(sweep_interval);
 
+    let map = debug_shard_map().get_or_init(|| Mutex::new(HashMap::new()));
+    map.lock().await.insert(config.node_id, engine.clone());
+
     tracing::info!(
         node_id = config.node_id,
         dc_id = config.dc_id,
@@ -199,6 +222,11 @@ where
         .context("shard server stopped with error")?;
     // Abort the lease reaper when server shuts down
     reaper.abort();
+
+    if let Some(map) = debug_shard_map().get() {
+        let mut guard = map.lock().await;
+        guard.remove(&config.node_id);
+    }
 
     Ok(())
 }

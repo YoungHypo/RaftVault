@@ -312,6 +312,12 @@ impl ShardEngineHandle {
         guard.prepare(id, tx, prepare_deadline_unix_ms)
     }
 
+    /// Safely fetches the balance of an account.
+    pub async fn balance_of(&self, account_id: u64) -> Option<u64> {
+        let guard = self.inner.lock().await;
+        guard.balance_of(account_id)
+    }
+
     /// Asynchronously decides the outcome of a transaction.
     pub async fn decide(
         &self,
