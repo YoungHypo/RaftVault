@@ -18,7 +18,7 @@ use crate::raft::actor::RaftActor;
 use crate::raft::storage::load_persist_state;
 use crate::raft::types::RaftCommand;
 use crate::models::state::DebugState;
-use crate::twopc::{TwoPhaseCoordinator, TwoPhaseOptions, GrpcShardTransport};
+use crate::twopc::{TwoPhaseCoordinator, GrpcShardTransport};
 use std::sync::Arc;
 
 /// Entry point to run coordinator with config loaded from environment variables.

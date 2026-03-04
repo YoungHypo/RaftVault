@@ -106,8 +106,10 @@ pub(crate) struct RaftActor {
     /// If an index collects majority YES votes, it can be decided as Commit.
     pub(crate) twopc_votes_yes: HashMap<u64, std::collections::HashSet<u64>>,
     
-    /// Tracker for explicitly failed 2PC votes per log index.
     pub(crate) twopc_votes_no: HashMap<u64, std::collections::HashSet<u64>>,
+
+    /// Deduplication store mapping (client_id, serial_number) to the assigned TxIdentity.
+    pub(crate) dedup_store: HashMap<(u64, u64), proto::raftvault::TxIdentity>,
 }
 
 impl RaftActor {
@@ -131,7 +133,23 @@ impl RaftActor {
         twopc: std::sync::Arc<crate::twopc::TwoPhaseCoordinator>,
     ) -> Self {
         // Convert persisted log entries to RaftLogEntry format
-        let log = persisted.log.into_iter().map(|e: crate::models::state::PersistLogEntry| e.into()).collect::<Vec<_>>();
+        let log = persisted.log.into_iter().map(|e: crate::models::state::PersistLogEntry| e.into()).collect::<Vec<RaftLogEntry>>();
+        
+        // Reconstruct dedup_store from logs
+        let mut dedup_store = HashMap::new();
+        for entry in &log {
+            if let Some(transfer) = &entry.transfer {
+                dedup_store.insert(
+                    (transfer.client_id, transfer.serial_number),
+                    proto::raftvault::TxIdentity {
+                        tx_id: transfer.tx_id.clone(),
+                        raft_index: entry.index,
+                        raft_term: entry.term,
+                    }
+                );
+            }
+        }
+
         Self {
             config,
             peers,
@@ -153,6 +171,7 @@ impl RaftActor {
             twopc,
             twopc_votes_yes: HashMap::new(),
             twopc_votes_no: HashMap::new(),
+            dedup_store,
         }
     }
 

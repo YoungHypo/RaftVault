@@ -72,7 +72,7 @@ pub async fn spawn_node_with_twopc(
             .ok_or_else(|| anyhow::anyhow!("invalid addr"))?
             .parse::<u16>()?,
         role: NodeRole::Coordinator,
-        election_timeout_ms: 900 + (node_id * 200),
+        election_timeout_ms: 900 + ((node_id % 10) * 200),
         heartbeat_interval_ms: 150,
     };
     let options = CoordinatorOptions {
@@ -93,6 +93,27 @@ pub async fn spawn_node_with_twopc(
         shutdown: Some(tx),
         join,
     })
+}
+
+/// Helper function to configure a shard and start it.
+pub async fn spawn_shard(node_id: u64, port: u16) -> (tokio::task::JoinHandle<anyhow::Result<()>>, oneshot::Sender<()>) {
+    let shard_cfg = NodeConfig {
+        node_id,
+        dc_id: 1,
+        host: "127.0.0.1".to_string(),
+        port,
+        role: NodeRole::Shard,
+        election_timeout_ms: 300,
+        heartbeat_interval_ms: 100,
+    };
+    let (shard_tx, shard_rx) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        shard::run_with_shutdown(shard_cfg, async {
+            let _ = shard_rx.await;
+        })
+        .await
+    });
+    (handle, shard_tx)
 }
 
 pub fn collect_node_ids(nodes: &[RunningNode]) -> Vec<u64> {

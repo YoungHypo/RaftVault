@@ -81,13 +81,38 @@ impl RaftActor {
                 if let Some(existing) = self.log.get(target) {
                     // Conflict detected at this index - truncate and replace
                     if existing.term != incoming.term {
-                        self.log.truncate(target);
+                        // Remove truncated entries from dedup_store
+                        for removed_entry in self.log.drain(target..) {
+                            if let Some(t) = removed_entry.transfer {
+                                self.dedup_store.remove(&(t.client_id, t.serial_number));
+                            }
+                        }
                         self.log.push(incoming.clone());
+                        if let Some(t) = &incoming.transfer {
+                            self.dedup_store.insert(
+                                (t.client_id, t.serial_number),
+                                proto::raftvault::TxIdentity {
+                                    tx_id: t.tx_id.clone(),
+                                    raft_index: incoming.index,
+                                    raft_term: incoming.term,
+                                }
+                            );
+                        }
                         appended_new = true;
                     }
                 } else {
                     // No conflict - just append new entry
                     self.log.push(incoming.clone());
+                    if let Some(t) = &incoming.transfer {
+                        self.dedup_store.insert(
+                            (t.client_id, t.serial_number),
+                            proto::raftvault::TxIdentity {
+                                tx_id: t.tx_id.clone(),
+                                raft_index: incoming.index,
+                                raft_term: incoming.term,
+                            }
+                        );
+                    }
                     appended_new = true;
                 }
             }

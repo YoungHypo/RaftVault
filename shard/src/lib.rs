@@ -168,7 +168,10 @@ where
         .with_context(|| format!("invalid shard bind address: {}", config.addr()))?;
 
     // Initialize the shard engine with default account balances
-    let engine = ShardEngineHandle::new(default_balances());
+    let data_dir_str = std::env::var("DATA_DIR").unwrap_or_else(|_| "./data".to_string());
+    let data_dir = std::path::Path::new(&data_dir_str);
+    let engine = ShardEngineHandle::new(default_balances(), config.node_id, data_dir)
+        .context("failed to initialize shard engine")?;
     let svc = ShardHealthService {
         config: config.clone(),
         engine: engine.clone(),

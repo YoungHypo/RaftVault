@@ -112,6 +112,10 @@ impl BalanceStore {
         self.balances.insert(to_account, new_to);
         Ok(())
     }
+
+    pub(crate) fn set_balance(&mut self, account_id: u64, amount: u64) {
+        self.balances.insert(account_id, amount);
+    }
 }
 
 /// LockTable manages locks on accounts within a shard.

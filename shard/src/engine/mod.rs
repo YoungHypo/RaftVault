@@ -5,6 +5,7 @@
 
 mod error;
 mod types;
+pub mod wal;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,41 +15,59 @@ use tokio::sync::Mutex;
 
 use proto::domain::{TransferCommand, TxIdentity};
 use proto::raftvault::Decision;
-
 pub use error::EngineError;
 pub use types::{
     BalanceStore, DecideStatus, LockRecord, LockTable, PrepareStatus, PreparedRecord, TxKey,
 };
+use wal::{ShardWal, ShardWalRecord, WalPreparedRecord};
 
 pub use common::time::now_unix_ms;
 
 /// ShardEngine is the core state machine for handling transactions on a single shard.
 /// 
-/// It maintains:
-/// - `balances`: Current account balances
-/// - `lock_table`: Active locks on accounts
-/// - `prepared`: Transactions that have been prepared but not yet decided
-/// - `finalized`: Completed transactions with their final decision
 pub struct ShardEngine {
     /// Storage for account balances
-    balances: BalanceStore,
+    pub(crate) balances: BalanceStore,
     /// Table tracking which accounts are locked by which transactions
-    lock_table: LockTable,
+    pub(crate) lock_table: LockTable,
     /// Transactions that have been prepared (first phase complete)
-    prepared: HashMap<TxKey, PreparedRecord>,
+    pub(crate) prepared: HashMap<TxKey, PreparedRecord>,
     /// Completed transactions with their final decision
-    finalized: HashMap<TxKey, Decision>,
+    pub(crate) finalized: HashMap<TxKey, Decision>,
+    /// Write-Ahead Log
+    wal: ShardWal,
 }
 
 impl ShardEngine {
     /// Creates a new ShardEngine with the given initial account balances.
-    pub fn new(initial_balances: HashMap<u64, u64>) -> Self {
-        Self {
+    pub fn new(initial_balances: HashMap<u64, u64>, node_id: u64, data_dir: &std::path::Path) -> anyhow::Result<Self> {
+        let wal_path = data_dir.join(format!("wal_{}.log", node_id));
+        if !data_dir.exists() {
+            std::fs::create_dir_all(data_dir).ok();
+        }
+        let wal = ShardWal::new(&wal_path)?;
+
+        let mut engine = Self {
             balances: BalanceStore::from_balances(initial_balances),
             lock_table: LockTable::default(),
             prepared: HashMap::new(),
             finalized: HashMap::new(),
+            wal,
+        };
+        ShardWal::replay(&wal_path, &mut engine)?;
+        Ok(engine)
+    }
+
+    pub(crate) fn reconstruct_balance(&mut self, account_id: u64, amount: u64) {
+        self.balances.set_balance(account_id, amount);
+    }
+    
+    pub(crate) fn reconstruct_prepare(&mut self, record: PreparedRecord) {
+        for account in &record.locked_accounts {
+            self.lock_table.acquire_many(&record.id, &[*account], record.lease_deadline_unix_ms).ok();
         }
+        let key = TxKey::from(&record.id);
+        self.prepared.insert(key, record);
     }
 
     /// Prepares a transaction for execution (first phase of two-phase commit).
@@ -142,16 +161,20 @@ impl ShardEngine {
         let locked_accounts =
             self.lock_table
                 .acquire_many(&id, &lock_accounts, prepare_deadline_unix_ms)?;
+                
+        let prepared_record = PreparedRecord {
+            id,
+            transfer: tx,
+            locked_accounts,
+            lease_deadline_unix_ms: prepare_deadline_unix_ms,
+        };
+        
+        // Append to WAL before saving to memory
+        let wal_record = ShardWalRecord::Prepare(WalPreparedRecord::from(&prepared_record));
+        self.wal.append(wal_record).map_err(|e| EngineError::WalError(e.to_string()))?;
+
         // Store the prepared record
-        self.prepared.insert(
-            key,
-            PreparedRecord {
-                id,
-                transfer: tx,
-                locked_accounts,
-                lease_deadline_unix_ms: prepare_deadline_unix_ms,
-            },
-        );
+        self.prepared.insert(key, prepared_record);
         Ok(PrepareStatus::Prepared)
     }
 
@@ -197,7 +220,11 @@ impl ShardEngine {
             .prepared
             .remove(&key)
             .ok_or(EngineError::TxNotFound { tx_id: id.tx_id.clone() })?;
-        
+            
+        // Append Decide to WAL
+        let wal_record = ShardWalRecord::Decide((&id).into(), decision as i32);
+        self.wal.append(wal_record).map_err(|e| EngineError::WalError(e.to_string()))?;
+
         // Apply the decision
         match decision {
             Decision::Commit => {
@@ -238,6 +265,9 @@ impl ShardEngine {
         let mut reclaimed = 0usize;
         for key in expired_keys {
             if let Some(record) = self.prepared.remove(&key) {
+                if let Err(e) = self.wal.append(ShardWalRecord::Decide((&record.id).into(), Decision::Abort as i32)) {
+                    tracing::error!(error = %e, "failed to append sweep Abort to WAL");
+                }
                 self.lock_table
                     .release_many(&record.id, &record.locked_accounts);
                 self.finalized.insert(key, Decision::Abort);
@@ -265,10 +295,10 @@ pub struct ShardEngineHandle {
 
 impl ShardEngineHandle {
     /// Creates a new ShardEngineHandle with the given initial balances.
-    pub fn new(initial_balances: HashMap<u64, u64>) -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(ShardEngine::new(initial_balances))),
-        }
+    pub fn new(initial_balances: HashMap<u64, u64>, node_id: u64, data_dir: &std::path::Path) -> anyhow::Result<Self> {
+        Ok(Self {
+            inner: Arc::new(Mutex::new(ShardEngine::new(initial_balances, node_id, data_dir)?)),
+        })
     }
 
     /// Asynchronously prepares a transaction.

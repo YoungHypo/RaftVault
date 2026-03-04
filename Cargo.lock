@@ -917,6 +917,8 @@ dependencies = [
  "anyhow",
  "common",
  "proto",
+ "serde",
+ "serde_json",
  "tokio",
  "tonic",
  "tracing",

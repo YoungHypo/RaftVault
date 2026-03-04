@@ -53,6 +53,8 @@ pub enum EngineError {
     ArithmeticOverflow,
     /// Raised when transfer parameters are invalid
     InvalidTransfer(&'static str),
+    /// Raised when WAL append fails
+    WalError(String),
 }
 
 impl EngineError {
@@ -68,6 +70,7 @@ impl EngineError {
             | Self::PrepareConflict { .. } => ErrorCode::InvalidArgument,
             Self::ArithmeticOverflow => ErrorCode::Internal,
             Self::InvalidTransfer(_) => ErrorCode::InvalidArgument,
+            Self::WalError(_) => ErrorCode::Internal,
         }
     }
 
@@ -135,6 +138,7 @@ impl std::fmt::Display for EngineError {
             }
             Self::ArithmeticOverflow => write!(f, "balance arithmetic overflow"),
             Self::InvalidTransfer(msg) => write!(f, "{msg}"),
+            Self::WalError(msg) => write!(f, "WAL error: {msg}"),
         }
     }
 }

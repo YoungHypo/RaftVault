@@ -176,6 +176,29 @@ impl RaftActor {
             self.next_index.insert(*peer_id, next);
             self.match_index.insert(*peer_id, 0);
         }
+
+        // Re-broadcast all finalized decisions to ensure shards cleanly release locks
+        for entry in &self.log {
+            if entry.decision == proto::raftvault::Decision::Commit as i32 || entry.decision == proto::raftvault::Decision::Abort as i32 {
+                if let Some(transfer) = &entry.transfer {
+                    if let Ok(xfer_cmd) = proto::domain::TransferCommand::try_from(transfer.clone()) {
+                        let tx_id = proto::domain::TxIdentity {
+                            tx_id: transfer.tx_id.clone(),
+                            raft_index: entry.index,
+                            raft_term: entry.term,
+                        };
+                        let decision = proto::raftvault::Decision::try_from(entry.decision).unwrap_or(proto::raftvault::Decision::Unspecified);
+                        if let Ok(participants) = self.twopc.participants_for(&xfer_cmd) {
+                            let twopc_clone = self.twopc.clone();
+                            tokio::spawn(async move {
+                                twopc_clone.broadcast_decision(&tx_id, decision, &participants).await;
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         tracing::info!(
             node_id = self.config.node_id,
             term = self.current_term,

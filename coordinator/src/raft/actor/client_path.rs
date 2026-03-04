@@ -25,6 +25,12 @@ impl RaftActor {
             });
         }
 
+        // Step 1.5: Idempotency check via dedup_store
+        let dedup_key = (transfer.client_id, transfer.serial_number);
+        if let Some(tx_id) = self.dedup_store.get(&dedup_key) {
+            return Ok(tx_id.clone());
+        }
+
         // Step 2: Create a new log entry for this transfer
         // index = next available log position
         // term = current term when entry is created
@@ -71,6 +77,13 @@ impl RaftActor {
         
         // Record leader's own vote
         self.twopc_votes_yes.entry(index).or_default().insert(self.config.node_id);
+        
+        // Update dedup store
+        self.dedup_store.insert(dedup_key, proto::raftvault::TxIdentity {
+            tx_id: tx_identity.tx_id.clone(),
+            raft_index: tx_identity.raft_index,
+            raft_term: tx_identity.raft_term,
+        });
         
         // Step 4: Persist log to disk (survive restarts)
         self.persist_state().await.map_err(internal_error)?;
