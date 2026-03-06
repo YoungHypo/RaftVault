@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use proto::domain::TransferCommand;
 use proto::raftvault::{
-    AppendEntriesRequest, AppendEntriesResponse, RaftLogEntry, RequestVoteRequest,
-    RequestVoteResponse, TxRecord,
+    AppendEntriesRequest, AppendEntriesResponse, QueryLeaderResponse, RaftLogEntry,
+    RequestVoteRequest, RequestVoteResponse, TxRecord,
 };
 use tokio::sync::oneshot;
 use anyhow::Result;
@@ -50,10 +50,13 @@ pub enum RaftCommand {
     TickHeartbeat,
     SubmitTransfer {
         transfer: TransferCommand,
-        reply: oneshot::Sender<Result<proto::raftvault::TxIdentity, proto::raftvault::ErrorDetail>>,
+        reply: oneshot::Sender<Result<(proto::raftvault::TxIdentity, bool), proto::raftvault::ErrorDetail>>,
     },
     QueryDatastore {
         reply: oneshot::Sender<Vec<TxRecord>>,
+    },
+    QueryLeader {
+        reply: oneshot::Sender<QueryLeaderResponse>,
     },
     /// Result from async local 2PC Prepare (spawned outside actor loop).
     /// Sent back to the actor so it can record its own vote and advance commit.

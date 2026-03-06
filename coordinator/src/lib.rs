@@ -48,9 +48,13 @@ pub async fn debug_submit_transfer(node_id: u64, transfer: TransferCommand) -> R
         retriable: false,
     })?;
 
-    rx.await.map_err(|_| ErrorDetail {
-        code: 13,
-        message: "raft actor reply dropped".to_string(),
-        retriable: false,
-    })?
+    match rx.await {
+        Ok(Ok((id, _cached))) => Ok(id),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(ErrorDetail {
+            code: 13,
+            message: "raft actor reply dropped".to_string(),
+            retriable: false,
+        }),
+    }
 }

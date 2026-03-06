@@ -66,7 +66,11 @@ pub async fn run(args: TransferArgs) -> Result<()> {
 
     if response.accepted {
         let id = response.id.unwrap_or_default();
-        println!("Committed transaction:");
+        if response.cached {
+            println!("The transaction {} was cached. The previous transaction is:", id.tx_id);
+        } else {
+            println!("Committed transaction");
+        }
         println!("   tx_id      : {}", id.tx_id);
         println!("   raft_index : {}", id.raft_index);
         println!("   raft_term  : {}", id.raft_term);

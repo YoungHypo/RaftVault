@@ -167,6 +167,7 @@ message SubmitTransferResponse {
   bool accepted = 1;
   TxIdentity id = 2;
   ErrorDetail error = 3;
+  bool cached = 4;
 }
 
 message QueryBalanceRequest {
