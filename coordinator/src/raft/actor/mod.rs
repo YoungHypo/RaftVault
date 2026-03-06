@@ -7,7 +7,7 @@
 mod client_path;
 mod election;
 mod persist;
-mod replication;
+pub(crate) mod replication;
 mod rpc_client;
 
 use std::collections::HashMap;
@@ -16,11 +16,11 @@ use std::path::PathBuf;
 use anyhow::Result;
 use common::config::NodeConfig;
 use common::time::now_unix_ms;
-use proto::raftvault::{Decision, ErrorCode, ErrorDetail, RaftLogEntry, TxRecord};
+use proto::raftvault::{ErrorCode, ErrorDetail, RaftLogEntry, TxRecord};
 use tokio::sync::mpsc;
 
 use crate::models::state::PersistState;
-use crate::raft::types::{ElectionState, RaftCommand, Role};
+use crate::raft::types::{ElectionState, OnAppendResult, PrepareTask, RaftCommand, Role};
 
 /// RaftActor is the core state machine for a Raft node.
 /// It handles all Raft protocol logic including:
@@ -110,6 +110,9 @@ pub(crate) struct RaftActor {
 
     /// Deduplication store mapping (client_id, serial_number) to the assigned TxIdentity.
     pub(crate) dedup_store: HashMap<(u64, u64), proto::raftvault::TxIdentity>,
+
+    /// Pending client replies waiting for consensus commit.
+    pub(crate) pending_client_replies: HashMap<u64, tokio::sync::oneshot::Sender<Result<(proto::raftvault::TxIdentity, bool), proto::raftvault::ErrorDetail>>>,
 }
 
 impl RaftActor {
@@ -172,6 +175,7 @@ impl RaftActor {
             twopc_votes_yes: HashMap::new(),
             twopc_votes_no: HashMap::new(),
             dedup_store,
+            pending_client_replies: HashMap::new(),
         }
     }
 
@@ -199,10 +203,28 @@ impl RaftActor {
                     let _ = reply.send(response);
                 }
 
-                // Handle AppendEntries RPC from Leader
+                // Handle AppendEntries RPC from Leader.
+                // The Raft-only part runs synchronously (fast, no I/O).
+                // 2PC Prepare is spawned so the actor loop stays unblocked.
                 RaftCommand::RpcAppendEntries { request, reply } => {
-                    let response = self.on_append_entries(request).await;
-                    let _ = reply.send(response);
+                    match self.on_append_entries_raft(request).await {
+                        OnAppendResult::Immediate(response) => {
+                            let _ = reply.send(response);
+                        }
+                        OnAppendResult::NeedPrepare { base, tasks } => {
+                            // Move reply and tasks into a spawned task.
+                            // The actor is free to process other commands while Prepare is in-flight.
+                            tokio::spawn(async move {
+                                let (vote_yes, reason) =
+                                    run_prepare_tasks(tasks).await;
+                                let _ = reply.send(proto::raftvault::AppendEntriesResponse {
+                                    twopc_vote_yes: vote_yes,
+                                    twopc_reason: reason,
+                                    ..base
+                                });
+                            });
+                        }
+                    }
                 }
 
                 // Handle VoteResponse from a peer (after we sent RequestVote)
@@ -252,8 +274,45 @@ impl RaftActor {
 
                 // Handle client request to submit a transfer
                 RaftCommand::SubmitTransfer { transfer, reply } => {
-                    let result = self.on_submit_transfer(transfer).await;
-                    let _ = reply.send(result);
+                    self.on_submit_transfer(transfer, reply).await;
+                }
+
+                // Result from spawned local 2PC Prepare (Leader's own vote).
+                RaftCommand::LocalPrepareResult { log_index, vote_yes, reason } => {
+                    if self.role == Role::Leader {
+                        if vote_yes {
+                            self.twopc_votes_yes
+                                .entry(log_index)
+                                .or_default()
+                                .insert(self.config.node_id);
+                        } else {
+                            self.twopc_votes_no
+                                .entry(log_index)
+                                .or_default()
+                                .insert(self.config.node_id);
+                            tracing::warn!(
+                                log_index,
+                                reason = %reason,
+                                "local 2PC prepare voted NO"
+                            );
+                        }
+                        self.advance_commit_index().await;
+                    }
+                }
+
+                // Handle client request to query current leader status
+                RaftCommand::QueryLeader { reply } => {
+                    let role_str = match self.role {
+                        Role::Leader    => "Leader",
+                        Role::Candidate => "Candidate",
+                        Role::Follower  => "Follower",
+                    };
+                    let _ = reply.send(proto::raftvault::QueryLeaderResponse {
+                        node_id:   self.config.node_id,
+                        role:      role_str.to_string(),
+                        leader_id: self.leader_id.unwrap_or(0),
+                        error:     None,
+                    });
                 }
 
                 // Handle client request to query all committed transactions
@@ -276,7 +335,7 @@ impl RaftActor {
                                 raft_index: entry.index,
                                 raft_term: entry.term,
                             }),
-                            decision: Decision::Commit as i32,
+                            decision: entry.decision, // use actual decision (Commit or Abort)
                             committed_at_unix_ms: self
                                 .committed_at_unix_ms_by_index
                                 .get(&entry.index)
@@ -294,6 +353,47 @@ impl RaftActor {
 
         Ok(())
     }
+}
+
+/// Run a list of PrepareTask sequentially in a spawned context.
+/// Returns `(vote_yes, reason)` — the AND of all individual votes.
+/// If `broadcast_decide_after` is set on a task, broadcasts Decide once Prepare finishes.
+/// If `forced_decision` is Some, that decision is used for broadcast regardless of Prepare result
+/// (used during follower catch-up where consensus is already final).
+async fn run_prepare_tasks(tasks: Vec<PrepareTask>) -> (bool, String) {
+    let mut vote_yes = true;
+    let mut reason = String::new();
+
+    for task in tasks {
+        let result = task
+            .twopc
+            .run_prepare_round(&task.tx_id, &task.transfer, &task.participants)
+            .await;
+
+        let this_yes = result.all_yes;
+        // For forced-decision tasks (catch-up), don't let a local Prepare failure
+        // affect the overall vote — the consensus result is already final.
+        if task.forced_decision.is_none() && !this_yes {
+            vote_yes = false;
+            reason = result.reason.clone();
+        }
+
+        if task.broadcast_decide_after {
+            let decision = if let Some(forced) = task.forced_decision {
+                // Use the already-committed decision from the Raft log.
+                forced
+            } else if this_yes {
+                proto::raftvault::Decision::Commit
+            } else {
+                proto::raftvault::Decision::Abort
+            };
+            task.twopc
+                .broadcast_decision(&task.tx_id, decision, &task.participants)
+                .await;
+        }
+    }
+
+    (vote_yes, reason)
 }
 
 /// Create an ErrorDetail for stale term situation.

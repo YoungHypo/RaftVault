@@ -1,8 +1,9 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use proto::domain::TransferCommand;
 use proto::raftvault::{
-    AppendEntriesRequest, AppendEntriesResponse, QueryLeaderResponse, RaftLogEntry,
+    AppendEntriesRequest, AppendEntriesResponse, Decision, QueryLeaderResponse, RaftLogEntry,
     RequestVoteRequest, RequestVoteResponse, TxRecord,
 };
 use tokio::sync::oneshot;
@@ -21,6 +22,31 @@ pub(crate) enum Role {
 pub(crate) struct ElectionState {
     pub term: u64,
     pub granted: HashSet<u64>,
+}
+
+/// Data needed to run a single 2PC Prepare for one log entry, in a spawned task.
+pub(crate) struct PrepareTask {
+    pub tx_id: proto::domain::TxIdentity,
+    pub transfer: proto::domain::TransferCommand,
+    pub participants: Vec<String>,
+    /// If true, broadcast Decide immediately after Prepare (entry already committed by leader).
+    pub broadcast_decide_after: bool,
+    /// If Some, use this decision for broadcast instead of deriving it from the Prepare result.
+    /// Used when recovering already-committed entries that local shards never saw (follower catch-up).
+    pub forced_decision: Option<Decision>,
+    pub twopc: Arc<crate::twopc::TwoPhaseCoordinator>,
+}
+
+/// Result of `on_append_entries_raft`: the Raft-only synchronous part.
+pub(crate) enum OnAppendResult {
+    /// Return this response to the gRPC caller immediately (early reject or heartbeat).
+    Immediate(AppendEntriesResponse),
+    /// Raft log work done; spawn these Prepare tasks, then respond via `reply`.
+    NeedPrepare {
+        /// Partially-filled response (twopc_vote_yes/twopc_reason filled by spawn).
+        base: AppendEntriesResponse,
+        tasks: Vec<PrepareTask>,
+    },
 }
 
 #[derive(Debug)]
