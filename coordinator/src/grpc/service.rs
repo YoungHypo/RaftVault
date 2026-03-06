@@ -1,23 +1,27 @@
+use std::sync::Arc;
+
 use common::config::NodeConfig;
 use proto::domain::{SubmitTransfer, ValidationError};
 use proto::raftvault::client_api_server::ClientApi;
 use proto::raftvault::health_server::Health;
 use proto::raftvault::raft_rpc_server::RaftRpc;
 use proto::raftvault::{
-    AppendEntriesRequest, AppendEntriesResponse, ErrorCode, ErrorDetail, HealthCheckRequest,
-    HealthCheckResponse, QueryBalanceRequest, QueryBalanceResponse, QueryDatastoreRequest,
-    QueryDatastoreResponse, RequestVoteRequest, RequestVoteResponse, SubmitTransferRequest,
-    SubmitTransferResponse,
+    AppendEntriesRequest, AppendEntriesResponse, BalanceSnapshot, ErrorCode, ErrorDetail,
+    HealthCheckRequest, HealthCheckResponse, QueryBalanceRequest, QueryBalanceResponse,
+    QueryDatastoreRequest, QueryDatastoreResponse, QueryLeaderRequest, QueryLeaderResponse,
+    RequestVoteRequest, RequestVoteResponse, SubmitTransferRequest, SubmitTransferResponse,
 };
 use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
 
 use crate::raft::types::RaftCommand;
+use crate::twopc::TwoPhaseCoordinator;
 
 #[derive(Clone)]
 pub(crate) struct CoordinatorService {
     pub raft_tx: mpsc::Sender<RaftCommand>,
     pub config: NodeConfig,
+    pub twopc: Arc<TwoPhaseCoordinator>,
 }
 
 #[tonic::async_trait]
@@ -99,31 +103,68 @@ impl ClientApi for CoordinatorService {
             .map_err(|_| Status::internal("failed to receive submit result"))?;
 
         match result {
-            Ok(id) => Ok(Response::new(SubmitTransferResponse {
+            Ok((id, cached)) => Ok(Response::new(SubmitTransferResponse {
                 accepted: true,
                 id: Some(id),
                 error: None,
+                cached,
             })),
             Err(error) => Ok(Response::new(SubmitTransferResponse {
                 accepted: false,
                 id: None,
                 error: Some(error),
+                cached: false,
             })),
         }
     }
 
+    /// QueryBalance: looks up the account's shard from account_to_shard mapping, then calls
+    /// the shard's QueryBalance RPC to get the current balance.
     async fn query_balance(
         &self,
-        _request: Request<QueryBalanceRequest>,
+        request: Request<QueryBalanceRequest>,
     ) -> Result<Response<QueryBalanceResponse>, Status> {
-        Ok(Response::new(QueryBalanceResponse {
-            snapshots: vec![],
-            error: Some(ErrorDetail {
-                code: ErrorCode::Internal as i32,
-                message: "QueryBalance is not implemented in phase 2".to_string(),
-                retriable: false,
-            }),
-        }))
+        let account_id = request.into_inner().account_id;
+
+        // Look up shard address for this account
+        let shard_addr = match self.twopc.options.account_to_shard.get(&account_id) {
+            Some(addr) => addr.clone(),
+            None => {
+                return Ok(Response::new(QueryBalanceResponse {
+                    snapshots: vec![],
+                    error: Some(ErrorDetail {
+                        code: ErrorCode::InvalidArgument as i32,
+                        message: format!("no shard mapping found for account {}", account_id),
+                        retriable: false,
+                    }),
+                }));
+            }
+        };
+
+        // Query balance from the shard via gRPC
+        match self.twopc.transport.query_balance(&shard_addr, account_id).await {
+            Ok(resp) if resp.found => Ok(Response::new(QueryBalanceResponse {
+                snapshots: vec![BalanceSnapshot {
+                    node_id: self.config.node_id,
+                    dc_id: self.config.dc_id,
+                    account_id,
+                    balance: resp.balance,
+                }],
+                error: None,
+            })),
+            Ok(_) => Ok(Response::new(QueryBalanceResponse {
+                snapshots: vec![],
+                error: Some(ErrorDetail {
+                    code: ErrorCode::InvalidArgument as i32,
+                    message: format!("account {} not found in shard", account_id),
+                    retriable: false,
+                }),
+            })),
+            Err(err) => Ok(Response::new(QueryBalanceResponse {
+                snapshots: vec![],
+                error: Some(err),
+            })),
+        }
     }
 
     async fn query_datastore(
@@ -143,5 +184,20 @@ impl ClientApi for CoordinatorService {
             records,
             error: None,
         }))
+    }
+
+    async fn query_leader(
+        &self,
+        _request: Request<QueryLeaderRequest>,
+    ) -> Result<Response<QueryLeaderResponse>, Status> {
+        let (tx, rx) = oneshot::channel();
+        self.raft_tx
+            .send(RaftCommand::QueryLeader { reply: tx })
+            .await
+            .map_err(|_| Status::unavailable("raft actor unavailable"))?;
+        let resp = rx
+            .await
+            .map_err(|_| Status::internal("failed to receive leader info"))?;
+        Ok(Response::new(resp))
     }
 }

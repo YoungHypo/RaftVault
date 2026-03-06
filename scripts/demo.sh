@@ -3,61 +3,7 @@
 # Automatically test all 12 scenarios in docs/testcase.md
 set -e
 
-COORD1="127.0.0.1:51001"
-COORD2="127.0.0.1:51002"
-COORD3="127.0.0.1:51003"
-COORDS="$COORD1,$COORD2,$COORD3"
-
-reset_cluster() {
-    echo "[System] Cleaning and Restarting Cluster..."
-    ./scripts/stop_cluster.sh > /dev/null 2>&1 || true
-    ./scripts/start_cluster.sh > /dev/null 2>&1
-    sleep 4 # wait for coordinators and shards to start and elect leaders
-}
-
-print_header() {
-    local index=$1
-    local name=$2
-    local expected=$3
-    echo ""
-    echo "================================================================================"
-    echo "  Test Case $index: $name"
-    echo "  Expected: $expected"
-    echo "================================================================================"
-}
-
-cmd_cli() {
-    cargo run --bin raftvault-cli --quiet -- "$@"
-}
-
-# Query the current Raft leader endpoint from the given coordinators.
-# Prints the leader endpoint (e.g. "127.0.0.1:51002") or empty string if none.
-get_leader_endpoint() {
-    local coordinators=$1
-    cmd_cli leader --coordinators "$coordinators" 2>/dev/null \
-        | grep "^leader_endpoint:" \
-        | awk '{print $NF}'
-}
-
-kill_port() {
-    local port=$1
-    local pid=$(lsof -ti :$port)
-    if [ ! -z "$pid" ]; then
-        kill -9 $pid 2>/dev/null || true
-    fi
-}
-
-# Get remaining coordinator endpoints after excluding the one at the given port.
-# Usage: get_remaining_coords 51001  -> "127.0.0.1:51002,127.0.0.1:51003"
-get_remaining_coords() {
-    local port=$1
-    case $port in
-        51001) echo "$COORD2,$COORD3" ;;
-        51002) echo "$COORD1,$COORD3" ;;
-        51003) echo "$COORD1,$COORD2" ;;
-        *) echo "Unknown coordinator port: $port" >&2; exit 1 ;;
-    esac
-}
+source "$(dirname "$0")/lib.sh"
 
 echo "╔══════════════════════════════════════════════════════════════╗"
 echo "║           RaftVault Test Cases Execution Run                 ║"
@@ -160,7 +106,7 @@ cmd_cli balance --account 18 --coordinators $COORDS
 print_header "8" "Crash one Coordinator in DC1" "Transaction proceeds. Raft has 2/3 majority. (7, 5, 1), kill Coordinator 51001 only"
 reset_cluster
 echo "[Action] Killing Coordinator of DC1 (port 51001)"
-kill_port 51001
+./scripts/node.sh stop coordinator 1
 sleep 2
 LEADER=$(get_leader_endpoint "$COORD2,$COORD3")
 echo "[Leader] $LEADER"
@@ -174,7 +120,7 @@ cmd_cli balance --account 5 --coordinators $COORD2,$COORD3
 print_header "9" "Crash unrelated Shard in DC1" "Transaction proceeds. Shard 2 (51012) is irrelevant to (7->5). All shard-1s alive."
 reset_cluster
 echo "[Action] Killing unrelated Shard 2 of DC1 (port 51012, accounts 11-20)"
-kill_port 51012
+./scripts/node.sh stop shard 1 2
 sleep 2
 LEADER=$(get_leader_endpoint "$COORDS")
 echo "[Leader] $LEADER"
@@ -188,8 +134,8 @@ cmd_cli balance --account 5 --coordinators $COORDS
 print_header "10" "Raft failure in intra-shard" "Transaction aborts due to loss of Raft consensus. DC1 loses majority. (7, 5, 1)"
 reset_cluster
 echo "[Action] Killing Coordinators 51001 and 51002 (losing Raft majority)"
-kill_port 51001
-kill_port 51002
+./scripts/node.sh stop coordinator 1
+./scripts/node.sh stop coordinator 2
 sleep 4
 # No leader can be elected with only 1 of 3 nodes alive — send to COORD3 and expect failure
 echo "[Leader] none (majority lost, sending to $COORD3)"
@@ -206,7 +152,8 @@ LEADER=$(get_leader_endpoint "$COORDS")
 echo "[Leader] $LEADER (current leader, will be killed)"
 LEADER_PORT=$(echo "$LEADER" | awk -F: '{print $NF}')
 echo "[Action] Killing current Leader (port $LEADER_PORT)"
-kill_port $LEADER_PORT
+DC_TO_STOP=$(( LEADER_PORT - 51000 ))
+./scripts/node.sh stop coordinator "$DC_TO_STOP"
 echo "[Action] Waiting for re-election (4s)..."
 sleep 4
 REMAINING=$(get_remaining_coords $LEADER_PORT)
@@ -223,13 +170,13 @@ cmd_cli balance --account 5 --coordinators $REMAINING
 print_header "12" "2PC failure due to Data Center partition" "Transaction aborts because destination Data Center is down. (5, 25, 2)"
 reset_cluster
 echo "[Action] Simulating Data Center Partition (DC2) and Destination Shard Partition..."
-kill_port 51002
-kill_port 51021
-kill_port 51022
-kill_port 51023
+./scripts/node.sh stop coordinator 2
+./scripts/node.sh stop shard 2 1
+./scripts/node.sh stop shard 2 2
+./scripts/node.sh stop shard 2 3
 # Additionally kill destination shard 3 to guarantee failure
-kill_port 51013
-kill_port 51033
+./scripts/node.sh stop shard 1 3
+./scripts/node.sh stop shard 3 3
 sleep 2
 LEADER=$(get_leader_endpoint "$COORD1,$COORD3")
 echo "[Leader] $LEADER"

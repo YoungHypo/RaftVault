@@ -115,16 +115,24 @@ impl ShardEngine {
             });
         }
 
-        // Sort accounts to ensure consistent lock ordering (prevents deadlocks)
-        let lock_accounts = ordered_accounts(&[tx.from_account, tx.to_account]);
-        // Verify all accounts exist before attempting to lock
-        for account_id in &lock_accounts {
-            if !self.balances.has_account(*account_id) {
-                return Err(EngineError::AccountNotFound {
-                    account_id: *account_id,
-                });
-            }
+        // Collect only accounts that belong to this shard
+        let mut involved_accounts = Vec::new();
+        if self.balances.has_account(tx.from_account) {
+            involved_accounts.push(tx.from_account);
         }
+        if self.balances.has_account(tx.to_account) {
+            involved_accounts.push(tx.to_account);
+        }
+
+        // If this shard doesn't own any of the accounts, reject
+        if involved_accounts.is_empty() {
+            return Err(EngineError::InvalidTransfer(
+                "shard does not own any accounts in this transaction",
+            ));
+        }
+
+        // Sort accounts to ensure consistent lock ordering (prevents deadlocks)
+        let lock_accounts = ordered_accounts(&involved_accounts);
 
         // Check if this transaction was already prepared - if so, renew the lease
         if let Some(existing) = self.prepared.get_mut(&key) {
@@ -142,19 +150,19 @@ impl ShardEngine {
             return Ok(PrepareStatus::AlreadyPrepared);
         }
 
-        // Check if source account has sufficient balance
-        let from_balance = self
-            .balances
-            .get(tx.from_account)
-            .ok_or(EngineError::AccountNotFound {
-                account_id: tx.from_account,
-            })?;
-        if from_balance < tx.amount {
-            return Err(EngineError::InsufficientFunds {
-                account_id: tx.from_account,
-                balance: from_balance,
-                required: tx.amount,
-            });
+        // Check if source account has sufficient balance (only if it belongs to this shard)
+        if self.balances.has_account(tx.from_account) {
+            let source_account_balance = self
+                .balances
+                .get(tx.from_account)
+                .unwrap();
+            if source_account_balance < tx.amount {
+                return Err(EngineError::InsufficientFunds {
+                    account_id: tx.from_account,
+                    balance: source_account_balance,
+                    required: tx.amount,
+                });
+            }
         }
 
         // Acquire locks on all involved accounts

@@ -59,57 +59,44 @@ impl BalanceStore {
         self.balances.get(&account_id).copied()
     }
 
-    /// Transfers funds between two accounts.
-    /// 
-    /// This is the core operation executed when a transaction is committed.
-    /// Uses checked arithmetic to prevent overflow/underflow.
     pub fn transfer(
         &mut self,
-        from_account: u64,
-        to_account: u64,
+        source_account_id: u64,
+        destination_account_id: u64,
         amount: u64,
     ) -> Result<(), EngineError> {
         // Validate accounts are different
-        if from_account == to_account {
+        if source_account_id == destination_account_id {
             return Err(EngineError::InvalidTransfer(
-                "from_account and to_account must be different",
+                "source_account_id and destination_account_id must be different",
             ));
         }
-        // Get source balance
-        let from_balance = self
-            .balances
-            .get(&from_account)
-            .copied()
-            .ok_or(EngineError::AccountNotFound {
-                account_id: from_account,
-            })?;
-        // Check sufficient funds
-        if from_balance < amount {
-            return Err(EngineError::InsufficientFunds {
-                account_id: from_account,
-                balance: from_balance,
-                required: amount,
-            });
-        }
-        // Get destination balance
-        let to_balance = self
-            .balances
-            .get(&to_account)
-            .copied()
-            .ok_or(EngineError::AccountNotFound {
-                account_id: to_account,
-            })?;
 
-        // Use checked arithmetic to prevent overflow
-        let new_from = from_balance
-            .checked_sub(amount)
-            .ok_or(EngineError::ArithmeticOverflow)?;
-        let new_to = to_balance
-            .checked_add(amount)
-            .ok_or(EngineError::ArithmeticOverflow)?;
-        // Apply the transfer
-        self.balances.insert(from_account, new_from);
-        self.balances.insert(to_account, new_to);
+        // Only process the source account if it belongs to this shard
+        if let Some(&source_balance_before) = self.balances.get(&source_account_id) {
+            if source_balance_before < amount {
+                return Err(EngineError::InsufficientFunds {
+                    account_id: source_account_id,
+                    balance: source_balance_before,
+                    required: amount,
+                });
+            }
+            let source_balance_after = source_balance_before
+                .checked_sub(amount)
+                .ok_or(EngineError::ArithmeticOverflow)?;
+            self.balances
+                .insert(source_account_id, source_balance_after);
+        }
+
+        // Only process the destination account if it belongs to this shard
+        if let Some(&destination_balance_before) = self.balances.get(&destination_account_id) {
+            let destination_balance_after = destination_balance_before
+                .checked_add(amount)
+                .ok_or(EngineError::ArithmeticOverflow)?;
+            self.balances
+                .insert(destination_account_id, destination_balance_after);
+        }
+
         Ok(())
     }
 
