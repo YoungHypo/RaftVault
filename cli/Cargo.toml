@@ -1,0 +1,15 @@
+[package]
+name = "raftvault-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "raftvault-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+proto = { path = "../proto" }
