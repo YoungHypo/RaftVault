@@ -160,8 +160,8 @@ impl RaftActor {
             current_term: persisted.current_term,
             voted_for: persisted.voted_for,
             log,
-            commit_index: 0,
-            last_applied: 0,
+            commit_index: persisted.commit_index,
+            last_applied: persisted.commit_index,
             leader_id: None,
             election_deadline: Self::next_deadline(300),  // Default 300ms election timeout
             election: None,

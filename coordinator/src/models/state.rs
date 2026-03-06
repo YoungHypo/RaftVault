@@ -27,6 +27,8 @@ pub struct PersistState {
     pub log: Vec<PersistLogEntry>,
     #[serde(default)]
     pub committed_at_unix_ms_by_index: HashMap<u64, u64>,
+    #[serde(default)]
+    pub commit_index: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

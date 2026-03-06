@@ -171,6 +171,28 @@ impl ShardRpc for ShardHealthService {
             })),
         }
     }
+
+    /// Handles a balance query for a specific account.
+    async fn query_balance(
+        &self,
+        request: Request<proto::raftvault::QueryShardBalanceRequest>,
+    ) -> Result<Response<proto::raftvault::QueryShardBalanceResponse>, Status> {
+        let account_id = request.into_inner().account_id;
+        match self.engine.balance_of(account_id).await {
+            Some(balance) => Ok(Response::new(proto::raftvault::QueryShardBalanceResponse {
+                account_id,
+                balance,
+                found: true,
+                error: None,
+            })),
+            None => Ok(Response::new(proto::raftvault::QueryShardBalanceResponse {
+                account_id,
+                balance: 0,
+                found: false,
+                error: None,
+            })),
+        }
+    }
 }
 
 /// Runs the shard server with a custom shutdown signal.

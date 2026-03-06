@@ -17,9 +17,9 @@ use super::types::{PrepareRound, TwoPhaseOptions, TwoPhaseOutcome, TxState, TxSt
 /// - Tracking transaction status throughout the protocol
 pub struct TwoPhaseCoordinator {
     /// Configuration options for the coordinator
-    options: TwoPhaseOptions,
+    pub options: TwoPhaseOptions,
     /// Transport layer for shard communication
-    transport: Arc<dyn ShardTransport>,
+    pub transport: Arc<dyn ShardTransport>,
     /// In-memory storage for transaction statuses
     tx_status: Mutex<HashMap<TxKey, TxStatus>>,
 }

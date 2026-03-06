@@ -99,7 +99,7 @@ where
         tx.clone(),
         rx,
         persisted,
-        coordinator,
+        coordinator.clone(),
     );
     // Spawn RaftActor as a background task - it will run independently
     let actor_task = tokio::spawn(async move { actor.run().await });
@@ -126,6 +126,7 @@ where
     let service = CoordinatorService {
         raft_tx: tx.clone(),
         config: options.config.clone(),
+        twopc: coordinator.clone(),
     };
 
     // Step 11: Set up graceful shutdown mechanism

@@ -28,6 +28,7 @@ impl RaftActor {
             self.voted_for,
             &self.log,
             &self.committed_at_unix_ms_by_index,
+            self.commit_index,
         )
         .await
     }

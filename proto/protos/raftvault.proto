@@ -139,9 +139,21 @@ message DecideResponse {
   ErrorDetail error = 3;
 }
 
+message QueryShardBalanceRequest {
+  uint64 account_id = 1;
+}
+
+message QueryShardBalanceResponse {
+  uint64 account_id = 1;
+  uint64 balance = 2;
+  bool found = 3;
+  ErrorDetail error = 4;
+}
+
 service ShardRpc {
   rpc Prepare(PrepareRequest) returns (PrepareResponse);
   rpc Decide(DecideRequest) returns (DecideResponse);
+  rpc QueryBalance(QueryShardBalanceRequest) returns (QueryShardBalanceResponse);
 }
 
 // ---------------------------

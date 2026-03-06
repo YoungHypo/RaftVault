@@ -13,6 +13,7 @@ pub(crate) async fn load_persist_state(path: &Path) -> Result<PersistState> {
             voted_for: None,
             log: vec![],
             committed_at_unix_ms_by_index: HashMap::new(),
+            commit_index: 0,
         });
     }
     let bytes = tokio::fs::read(path)
@@ -29,6 +30,7 @@ pub(crate) async fn persist_state(
     voted_for: Option<u64>,
     log: &[RaftLogEntry],
     committed_at_unix_ms_by_index: &HashMap<u64, u64>,
+    commit_index: u64,
 ) -> Result<()> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
@@ -40,6 +42,7 @@ pub(crate) async fn persist_state(
         voted_for,
         log: log.iter().cloned().map(Into::into).collect(),
         committed_at_unix_ms_by_index: committed_at_unix_ms_by_index.clone(),
+        commit_index,
     };
     let bytes = serde_json::to_vec_pretty(&payload)?;
     tokio::fs::write(path, bytes)
