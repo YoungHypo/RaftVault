@@ -1,9 +1,9 @@
 /target
-/docs
 /codeexplain
 /tests/data
 
 .DS_Store
 .idea
 
+tmp/
 data/
