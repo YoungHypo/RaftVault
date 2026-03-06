@@ -53,12 +53,19 @@ for DC in 1 2 3; do
 done
 
 echo ""
+echo "Querying Raft leader (waiting for leader election)..."
+sleep 2
+cargo run -q --bin raftvault-cli -- leader \
+    --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+
+echo ""
 echo "======================================================================================================================"
 echo "Cluster is running!"
 echo "Data and Logs are stored in ./data"
 echo "You can now run CLI commands, for example:"
 echo "  cargo run --bin raftvault-cli -- transfer --endpoint 127.0.0.1:51001 --from 5 --to 15 --amount 2 --serial 1"
 echo "  cargo run --bin raftvault-cli -- balance --account 5 --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003"
+echo "  cargo run --bin raftvault-cli -- leader --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003"
 echo "======================================================================================================================"
 echo ""
 echo "To shut down the cluster, run:"

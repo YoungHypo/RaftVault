@@ -200,8 +200,18 @@ message QueryDatastoreResponse {
   ErrorDetail error = 2;
 }
 
+message QueryLeaderRequest {}
+
+message QueryLeaderResponse {
+  uint64 node_id = 1;
+  string role = 2;      // "Leader", "Follower", or "Candidate"
+  uint64 leader_id = 3; // known leader's node_id, 0 if unknown
+  ErrorDetail error = 4;
+}
+
 service ClientApi {
   rpc SubmitTransfer(SubmitTransferRequest) returns (SubmitTransferResponse);
   rpc QueryBalance(QueryBalanceRequest) returns (QueryBalanceResponse);
   rpc QueryDatastore(QueryDatastoreRequest) returns (QueryDatastoreResponse);
+  rpc QueryLeader(QueryLeaderRequest) returns (QueryLeaderResponse);
 }

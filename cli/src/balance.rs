@@ -23,9 +23,9 @@ pub async fn run(args: BalanceArgs) -> Result<()> {
     if args.coordinators.is_empty() {
         anyhow::bail!("--coordinators must not be empty");
     }
-
-    println!("PrintBalance: Account {}", args.account);
+    
     println!("{:-<66}", "");
+    println!("PrintBalance: Account {}", args.account);
 
     let mut any_found = false;
     for endpoint in &args.coordinators {

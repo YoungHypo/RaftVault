@@ -55,6 +55,13 @@ pub enum RaftCommand {
     QueryDatastore {
         reply: oneshot::Sender<Vec<TxRecord>>,
     },
+    /// Result from async local 2PC Prepare (spawned outside actor loop).
+    /// Sent back to the actor so it can record its own vote and advance commit.
+    LocalPrepareResult {
+        log_index: u64,
+        vote_yes: bool,
+        reason: String,
+    },
 }
 
 impl From<PersistLogEntry> for RaftLogEntry {
