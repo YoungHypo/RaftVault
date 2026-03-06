@@ -31,6 +31,12 @@ impl CoordinatorOptions {
         if let Ok(mapping_str) = std::env::var("SHARD_MAPPING") {
             twopc_options.account_to_shard = parse_shard_mapping(mapping_str)?;
         }
+        if let Ok(timeout_str) = std::env::var("CONSENSUS_TIMEOUT_MS") {
+            twopc_options.consensus_timeout_ms = timeout_str
+                .trim()
+                .parse()
+                .with_context(|| format!("invalid CONSENSUS_TIMEOUT_MS value: {timeout_str}"))?;
+        }
 
         Ok(Self {
             config,

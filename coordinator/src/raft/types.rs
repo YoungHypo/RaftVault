@@ -74,6 +74,7 @@ pub enum RaftCommand {
     },
     TickElection,
     TickHeartbeat,
+    TickConsensus,
     SubmitTransfer {
         transfer: TransferCommand,
         reply: oneshot::Sender<Result<(proto::raftvault::TxIdentity, bool), proto::raftvault::ErrorDetail>>,
@@ -90,6 +91,9 @@ pub enum RaftCommand {
         log_index: u64,
         vote_yes: bool,
         reason: String,
+    },
+    DecisionBroadcastComplete {
+        log_index: u64,
     },
 }
 

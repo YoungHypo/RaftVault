@@ -209,12 +209,23 @@ impl RaftActor {
     /// Transition to Follower (from Candidate or Leader).
     /// Called when we discover a node with higher term.
     pub(super) async fn become_follower(&mut self, new_term: u64, leader_id: Option<u64>) -> Result<()> {
+        let was_leader = self.role == Role::Leader;
         self.role = Role::Follower;
         self.current_term = new_term;
         self.voted_for = None;
         self.leader_id = leader_id;
         self.election = None;
         self.reset_election_deadline();
+        if was_leader {
+            self.fail_all_pending_consensus(
+                proto::raftvault::ErrorCode::NotLeader,
+                format!(
+                    "node {} stepped down before the transaction decision was announced",
+                    self.config.node_id
+                ),
+                true,
+            );
+        }
         self.persist_state().await
     }
 

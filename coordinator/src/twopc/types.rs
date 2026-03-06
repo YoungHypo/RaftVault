@@ -50,6 +50,8 @@ pub struct TwoPhaseOptions {
     pub max_prepare_retries: u32,
     /// Lease duration in milliseconds for prepared transactions.
     pub prepare_lease_ms: u64,
+    /// Deadline for leader-side global consensus before timing out the transaction.
+    pub consensus_timeout_ms: u64,
 }
 
 impl Default for TwoPhaseOptions {
@@ -60,6 +62,7 @@ impl Default for TwoPhaseOptions {
             per_rpc_timeout: Duration::from_millis(300),
             max_prepare_retries: 2,
             prepare_lease_ms: 5_000,
+            consensus_timeout_ms: 1_500,
         }
     }
 }

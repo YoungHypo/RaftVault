@@ -1,7 +1,7 @@
 use proto::domain::TransferCommand;
 use proto::raftvault::{ErrorCode, ErrorDetail, RaftLogEntry};
 
-use super::{RaftActor, internal_error};
+use super::{PendingConsensus, RaftActor, internal_error, now_unix_ms};
 use crate::raft::types::{RaftCommand, Role};
 
 impl RaftActor {
@@ -13,7 +13,7 @@ impl RaftActor {
     /// 2. Append entry to Raft log and persist
     /// 3. Broadcast AppendEntries to followers
     /// 4. Spawn local 2PC Prepare (non-blocking) — result returns as LocalPrepareResult
-    /// 5. Store reply channel in pending_client_replies; client is replied once commit is decided
+    /// 5. Store reply channel in pending_consensus; client is replied after decision is announced
     pub(super) async fn on_submit_transfer(
         &mut self,
         transfer: TransferCommand,
@@ -85,6 +85,16 @@ impl RaftActor {
             return;
         }
 
+        let deadline_unix_ms = now_unix_ms()
+            .saturating_add(self.twopc.options.consensus_timeout_ms);
+        self.pending_consensus.insert(index, PendingConsensus {
+            reply,
+            deadline_unix_ms,
+            decision_ready: None,
+            reply_error: None,
+            announce_started: false,
+        });
+
         // Step 5: Replicate log to followers
         self.broadcast_append_entries().await;
 
@@ -110,7 +120,6 @@ impl RaftActor {
             });
         }
 
-        // Step 6: Store reply — client is notified when commit_index advances past this entry.
-        self.pending_client_replies.insert(index, reply);
+        // Step 6: Client reply is delayed until the decision is announced to local shards.
     }
 }

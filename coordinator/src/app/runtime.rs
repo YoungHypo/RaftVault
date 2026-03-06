@@ -120,6 +120,11 @@ where
         cancel.clone(),
         Duration::from_millis(options.config.heartbeat_interval_ms.max(20)),
     );
+    let consensus_task = spawn_consensus_task(
+        tx.clone(),
+        cancel.clone(),
+        Duration::from_millis(25),
+    );
 
     // Step 10: Create CoordinatorService (gRPC service implementation)
     // This service handles Health, RaftRpc, and ClientApi requests
@@ -174,6 +179,7 @@ where
     let _ = shutdown_task.await;
     let _ = election_task.await;
     let _ = heartbeat_task.await;
+    let _ = consensus_task.await;
 
     // Step 15: Remove this node from global maps
     remove_sender(options.config.node_id).await;
@@ -239,6 +245,26 @@ fn spawn_heartbeat_task(
                 _ = tokio::time::sleep(interval) => {
                     if tx.send(RaftCommand::TickHeartbeat).await.is_err() {
                         // Channel closed, exit loop
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Spawn a background task that periodically checks leader-side consensus deadlines.
+fn spawn_consensus_task(
+    tx: mpsc::Sender<RaftCommand>,
+    cancel: CancellationToken,
+    interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(interval) => {
+                    if tx.send(RaftCommand::TickConsensus).await.is_err() {
                         break;
                     }
                 }

@@ -22,6 +22,16 @@ use tokio::sync::mpsc;
 use crate::models::state::PersistState;
 use crate::raft::types::{ElectionState, OnAppendResult, PrepareTask, RaftCommand, Role};
 
+pub(crate) struct PendingConsensus {
+    pub reply: tokio::sync::oneshot::Sender<
+        Result<(proto::raftvault::TxIdentity, bool), proto::raftvault::ErrorDetail>,
+    >,
+    pub deadline_unix_ms: u64,
+    pub decision_ready: Option<proto::raftvault::Decision>,
+    pub reply_error: Option<proto::raftvault::ErrorDetail>,
+    pub announce_started: bool,
+}
+
 /// RaftActor is the core state machine for a Raft node.
 /// It handles all Raft protocol logic including:
 /// - Leader election
@@ -111,8 +121,8 @@ pub(crate) struct RaftActor {
     /// Deduplication store mapping (client_id, serial_number) to the assigned TxIdentity.
     pub(crate) dedup_store: HashMap<(u64, u64), proto::raftvault::TxIdentity>,
 
-    /// Pending client replies waiting for consensus commit.
-    pub(crate) pending_client_replies: HashMap<u64, tokio::sync::oneshot::Sender<Result<(proto::raftvault::TxIdentity, bool), proto::raftvault::ErrorDetail>>>,
+    /// Pending consensus state waiting for final decision announcement.
+    pub(crate) pending_consensus: HashMap<u64, PendingConsensus>,
 }
 
 impl RaftActor {
@@ -175,7 +185,7 @@ impl RaftActor {
             twopc_votes_yes: HashMap::new(),
             twopc_votes_no: HashMap::new(),
             dedup_store,
-            pending_client_replies: HashMap::new(),
+            pending_consensus: HashMap::new(),
         }
     }
 
@@ -269,6 +279,13 @@ impl RaftActor {
                 RaftCommand::TickHeartbeat => {
                     if self.role == Role::Leader {
                         self.broadcast_append_entries().await;
+                        self.start_ready_decision_broadcasts();
+                    }
+                }
+
+                RaftCommand::TickConsensus => {
+                    if self.role == Role::Leader {
+                        self.on_consensus_tick().await;
                     }
                 }
 
@@ -298,6 +315,10 @@ impl RaftActor {
                         }
                         self.advance_commit_index().await;
                     }
+                }
+
+                RaftCommand::DecisionBroadcastComplete { log_index } => {
+                    self.finish_decision_broadcast(log_index);
                 }
 
                 // Handle client request to query current leader status

@@ -375,6 +375,215 @@ impl RaftActor {
         }
     }
 
+    /// Abort in-flight transactions that exceeded the global consensus deadline.
+    pub(super) async fn on_consensus_tick(&mut self) {
+        let now = now_unix_ms();
+        let timed_out = self
+            .pending_consensus
+            .iter()
+            .filter_map(|(&index, pending)| {
+                if pending.decision_ready.is_none() && now >= pending.deadline_unix_ms {
+                    Some(index)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+
+        if timed_out.is_empty() {
+            return;
+        }
+
+        let mut modified = false;
+        for index in timed_out {
+            let tx_label = self
+                .log
+                .get((index - 1) as usize)
+                .and_then(|entry| entry.transfer.as_ref())
+                .map(|transfer| transfer.tx_id.clone())
+                .unwrap_or_else(|| format!("log-{index}"));
+
+            if let Some(entry) = self.log.get_mut((index - 1) as usize) {
+                entry.decision = proto::raftvault::Decision::Abort as i32;
+                modified = true;
+            }
+
+            self.twopc_votes_no
+                .entry(index)
+                .or_default()
+                .insert(self.config.node_id);
+            self.set_pending_decision_ready(
+                index,
+                proto::raftvault::Decision::Abort,
+                Some(proto::raftvault::ErrorDetail {
+                    code: proto::raftvault::ErrorCode::Timeout as i32,
+                    message: format!(
+                        "Transaction {tx_label} aborted: consensus timeout before majority agreement"
+                    ),
+                    retriable: false,
+                }),
+            );
+        }
+
+        if modified {
+            self.persist_state().await.ok();
+            self.broadcast_append_entries().await;
+            self.start_ready_decision_broadcasts();
+        }
+    }
+
+    /// Start local decision broadcasts for transactions whose final decision is ready.
+    pub(super) fn start_ready_decision_broadcasts(&mut self) {
+        let mut to_spawn = Vec::new();
+        let mut to_finish = Vec::new();
+
+        for (&index, pending) in &mut self.pending_consensus {
+            let Some(decision) = pending.decision_ready else {
+                continue;
+            };
+            if pending.announce_started {
+                continue;
+            }
+            pending.announce_started = true;
+
+            let Some(entry) = self.log.get((index - 1) as usize) else {
+                pending.reply_error = Some(proto::raftvault::ErrorDetail {
+                    code: proto::raftvault::ErrorCode::Internal as i32,
+                    message: format!("missing log entry for decided transaction at index {index}"),
+                    retriable: true,
+                });
+                to_finish.push(index);
+                continue;
+            };
+            let Some(transfer) = &entry.transfer else {
+                to_finish.push(index);
+                continue;
+            };
+
+            let xfer_cmd = match proto::domain::TransferCommand::try_from(transfer.clone()) {
+                Ok(cmd) => cmd,
+                Err(err) => {
+                    pending.reply_error = Some(proto::raftvault::ErrorDetail {
+                        code: proto::raftvault::ErrorCode::InvalidArgument as i32,
+                        message: format!("invalid transfer format for index {index}: {err:?}"),
+                        retriable: false,
+                    });
+                    to_finish.push(index);
+                    continue;
+                }
+            };
+
+            let participants = match self.twopc.participants_for(&xfer_cmd) {
+                Ok(participants) => participants,
+                Err(err) => {
+                    pending.reply_error = Some(err);
+                    to_finish.push(index);
+                    continue;
+                }
+            };
+
+            let tx_id = proto::domain::TxIdentity {
+                tx_id: transfer.tx_id.clone(),
+                raft_index: entry.index,
+                raft_term: entry.term,
+            };
+            to_spawn.push((index, tx_id, decision, participants));
+        }
+
+        for index in to_finish {
+            self.finish_decision_broadcast(index);
+        }
+
+        for (index, tx_id, decision, participants) in to_spawn {
+            let tx_self = self.tx.clone();
+            let twopc = self.twopc.clone();
+            tokio::spawn(async move {
+                twopc
+                    .broadcast_decision(&tx_id, decision, &participants)
+                    .await;
+                let _ = tx_self
+                    .send(RaftCommand::DecisionBroadcastComplete { log_index: index })
+                    .await;
+            });
+        }
+    }
+
+    /// Complete the client-visible side effects after the local decision broadcast finishes.
+    pub(super) fn finish_decision_broadcast(&mut self, log_index: u64) {
+        let Some(pending) = self.pending_consensus.remove(&log_index) else {
+            return;
+        };
+
+        let Some(entry) = self.log.get((log_index - 1) as usize) else {
+            let _ = pending.reply.send(Err(proto::raftvault::ErrorDetail {
+                code: proto::raftvault::ErrorCode::Internal as i32,
+                message: format!("missing log entry for finalized transaction at index {log_index}"),
+                retriable: true,
+            }));
+            return;
+        };
+        let Some(transfer) = &entry.transfer else {
+            let _ = pending.reply.send(Err(proto::raftvault::ErrorDetail {
+                code: proto::raftvault::ErrorCode::Internal as i32,
+                message: format!("missing transfer payload for finalized transaction at index {log_index}"),
+                retriable: true,
+            }));
+            return;
+        };
+
+        let tx_id = proto::raftvault::TxIdentity {
+            tx_id: transfer.tx_id.clone(),
+            raft_index: entry.index,
+            raft_term: entry.term,
+        };
+
+        match pending
+            .decision_ready
+            .unwrap_or(proto::raftvault::Decision::Abort)
+        {
+            proto::raftvault::Decision::Commit => {
+                let _ = pending.reply.send(Ok((tx_id, false)));
+            }
+            proto::raftvault::Decision::Abort | proto::raftvault::Decision::Unspecified => {
+                let error = pending.reply_error.unwrap_or(proto::raftvault::ErrorDetail {
+                    code: proto::raftvault::ErrorCode::Internal as i32,
+                    message: format!("Transaction {} aborted by 2PC consensus", tx_id.tx_id),
+                    retriable: false,
+                });
+                let _ = pending.reply.send(Err(error));
+            }
+        }
+    }
+
+    pub(super) fn set_pending_decision_ready(
+        &mut self,
+        log_index: u64,
+        decision: proto::raftvault::Decision,
+        reply_error: Option<proto::raftvault::ErrorDetail>,
+    ) {
+        if let Some(pending) = self.pending_consensus.get_mut(&log_index) {
+            pending.decision_ready = Some(decision);
+            pending.reply_error = reply_error;
+            pending.announce_started = false;
+        }
+    }
+
+    pub(super) fn fail_all_pending_consensus(
+        &mut self,
+        code: proto::raftvault::ErrorCode,
+        message: String,
+        retriable: bool,
+    ) {
+        let pending = std::mem::take(&mut self.pending_consensus);
+        for (_, pending) in pending {
+            let _ = pending.reply.send(Err(proto::raftvault::ErrorDetail {
+                code: code as i32,
+                message: message.clone(),
+                retriable,
+            }));
+        }
+    }
+
     /// Send AppendEntries to one peer.
     pub(super) async fn send_append_entries_to_peer(&self, peer_id: u64) {
         let Some(addr) = self.peers.get(&peer_id).cloned() else {
@@ -486,73 +695,43 @@ impl RaftActor {
                 self.last_applied = n;
                 let committed_at = now_unix_ms();
 
-                let mut xfer_cmd_opt = None;
-                let mut tx_id_opt = None;
-
                 if let Some(entry) = self.log.get_mut((n - 1) as usize) {
                     entry.decision = final_decision as i32;
-                    if let Some(transfer) = &entry.transfer {
-                        xfer_cmd_opt =
-                            proto::domain::TransferCommand::try_from(transfer.clone()).ok();
-                        tx_id_opt = Some(proto::domain::TxIdentity {
-                            tx_id: transfer.tx_id.clone(),
-                            raft_index: entry.index,
-                            raft_term: entry.term,
-                        });
-                    }
                 }
-
-                let mut replies_to_send = Vec::new();
 
                 for index in old_commit_index + 1..=self.commit_index {
                     self.committed_at_unix_ms_by_index
                         .entry(index)
                         .or_insert(committed_at);
 
-                    if let Some(reply_tx) = self.pending_client_replies.remove(&index) {
-                        if let Some(entry) = self.log.get((index - 1) as usize) {
-                            if let Some(transfer) = &entry.transfer {
-                                let tx_id = proto::raftvault::TxIdentity {
-                                    tx_id: transfer.tx_id.clone(),
-                                    raft_index: entry.index,
-                                    raft_term: entry.term,
-                                };
-                                let decision = entry.decision;
-                                replies_to_send.push((reply_tx, tx_id, decision));
-                            }
+                    if let Some(entry) = self.log.get((index - 1) as usize) {
+                        let decision = proto::raftvault::Decision::try_from(entry.decision)
+                            .unwrap_or(proto::raftvault::Decision::Abort);
+                        let reply_error = if decision == proto::raftvault::Decision::Abort {
+                            let tx_label = entry
+                                .transfer
+                                .as_ref()
+                                .map(|transfer| transfer.tx_id.clone())
+                                .unwrap_or_else(|| format!("log-{index}"));
+                            Some(proto::raftvault::ErrorDetail {
+                                code: proto::raftvault::ErrorCode::Internal as i32,
+                                message: format!("Transaction {tx_label} aborted by 2PC consensus"),
+                                retriable: false,
+                            })
+                        } else {
+                            None
+                        };
+                        self.set_pending_decision_ready(index, decision, reply_error);
+                        if decision == proto::raftvault::Decision::Abort {
+                            self.twopc_votes_no
+                                .entry(index)
+                                .or_default()
+                                .insert(self.config.node_id);
                         }
                     }
                 }
 
                 self.persist_state().await.ok();
-
-                // Reply to client FIRST — commit is decided, no need to wait for Decide broadcast.
-                for (reply_tx, tx_id, decision) in replies_to_send {
-                    if decision == proto::raftvault::Decision::Commit as i32 {
-                        let _ = reply_tx.send(Ok((tx_id, false)));
-                    } else {
-                        let _ = reply_tx.send(Err(proto::raftvault::ErrorDetail {
-                            code: proto::raftvault::ErrorCode::Internal as i32,
-                            message: format!(
-                                "Transaction {} aborted by 2PC consensus",
-                                tx_id.tx_id
-                            ),
-                            retriable: false,
-                        }));
-                    }
-                }
-
-                // Then spawn broadcast_decision (fire-and-forget: unlock shards, apply ledger).
-                if let (Some(xfer_cmd), Some(tx_id)) = (xfer_cmd_opt, tx_id_opt) {
-                    if let Ok(participants) = self.twopc.participants_for(&xfer_cmd) {
-                        let twopc_clone = self.twopc.clone();
-                        tokio::spawn(async move {
-                            twopc_clone
-                                .broadcast_decision(&tx_id, final_decision, &participants)
-                                .await;
-                        });
-                    }
-                }
 
                 self.twopc_votes_yes.remove(&n);
                 self.twopc_votes_no.remove(&n);
