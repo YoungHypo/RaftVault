@@ -81,6 +81,7 @@ print_header() {
 reset_cluster() {
     echo "[System] Cleaning and Restarting Cluster..."
     ./scripts/stop_cluster.sh > /dev/null 2>&1 || true
+    rm -rf ./data/*.log ./data/*.json
     ./scripts/start_cluster.sh > /dev/null 2>&1
     sleep 4
 }

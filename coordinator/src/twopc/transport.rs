@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use proto::raftvault::{
     DecideRequest, DecideResponse, ErrorCode, ErrorDetail, PrepareRequest, PrepareResponse,
+    QueryShardBalanceRequest, QueryShardBalanceResponse,
     shard_rpc_client::ShardRpcClient,
 };
 
@@ -18,6 +19,10 @@ pub trait ShardTransport: Send + Sync {
     /// Sends a decide request to a shard.
     async fn decide(&self, shard_addr: &str, request: DecideRequest)
     -> Result<DecideResponse, ErrorDetail>;
+
+    /// Queries the current balance of an account from a shard.
+    async fn query_balance(&self, shard_addr: &str, account_id: u64)
+    -> Result<QueryShardBalanceResponse, ErrorDetail>;
 }
 
 /// gRPC-based implementation of the ShardTransport trait.
@@ -58,15 +63,28 @@ impl ShardTransport for GrpcShardTransport {
         shard_addr: &str,
         request: DecideRequest,
     ) -> Result<DecideResponse, ErrorDetail> {
-        // Format the endpoint URL for the gRPC connection
         let endpoint = format!("http://{shard_addr}");
-        // Create a new gRPC client connection
         let mut client = ShardRpcClient::connect(endpoint)
             .await
             .map_err(|e| transport_error(e.to_string()))?;
-        // Send the decide request and get the response
         let response = client
             .decide(request)
+            .await
+            .map_err(|e| transport_error(e.to_string()))?;
+        Ok(response.into_inner())
+    }
+
+    async fn query_balance(
+        &self,
+        shard_addr: &str,
+        account_id: u64,
+    ) -> Result<QueryShardBalanceResponse, ErrorDetail> {
+        let endpoint = format!("http://{shard_addr}");
+        let mut client = ShardRpcClient::connect(endpoint)
+            .await
+            .map_err(|e| transport_error(e.to_string()))?;
+        let response = client
+            .query_balance(QueryShardBalanceRequest { account_id })
             .await
             .map_err(|e| transport_error(e.to_string()))?;
         Ok(response.into_inner())
