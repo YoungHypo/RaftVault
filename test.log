@@ -1,0 +1,211 @@
+~/WorkStation/rust/raftvault (master*) » ./scripts/stop_cluster.sh && rm -rf data/*.log data/*.json && ./scripts/start_cluster.sh
+
+Stopping RaftVault cluster...
+Check complete. All nodes should be stopped.
+Building binaries...
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.24s
+Starting Shards...
+  -> Shard node_id=1011 port=51011 accounts=1-10
+  -> Shard node_id=1012 port=51012 accounts=11-20
+  -> Shard node_id=1013 port=51013 accounts=21-30
+  -> Shard node_id=2011 port=51021 accounts=1-10
+  -> Shard node_id=2012 port=51022 accounts=11-20
+  -> Shard node_id=2013 port=51023 accounts=21-30
+  -> Shard node_id=3011 port=51031 accounts=1-10
+  -> Shard node_id=3012 port=51032 accounts=11-20
+  -> Shard node_id=3013 port=51033 accounts=21-30
+Starting Coordinators...
+  -> Coordinator node_id=401 port=51001 (DC=1)
+  -> Coordinator node_id=402 port=51002 (DC=2)
+  -> Coordinator node_id=403 port=51003 (DC=3)
+
+Querying Raft leader (waiting for leader election)...
+leader_id: 402
+leader_endpoin: 127.0.0.1:51002
+
+======================================================================================================================
+Cluster is running!
+Data and Logs are stored in ./data
+You can now run CLI commands, for example:
+  cargo run --bin raftvault-cli -- transfer --endpoint 127.0.0.1:51001 --from 5 --to 15 --amount 2 --serial 1
+  cargo run --bin raftvault-cli -- balance --account 5 --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+  cargo run --bin raftvault-cli -- leader --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+======================================================================================================================
+
+To shut down the cluster, run:
+  ./scripts/stop_cluster.sh
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » cargo run -p raftvault-cli -- leader --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+
+   Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target/debug/raftvault-cli leader --coordinators '127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003'`
+leader_id: 402
+leader_endpoint: 127.0.0.1:51002
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » cargo run -p raftvault-cli -- transfer --endpoint 127.0.0.1:51002 --from 5 --to 27 --amount 3 --client-id 1 --serial 1
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running `target/debug/raftvault-cli transfer --endpoint '127.0.0.1:51002' --from 5 --to 27 --amount 3 --client-id 1 --serial 1`
+Committed transaction
+   tx_id      : cli-1-1
+   raft_index : 1
+   raft_term  : 1
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » cargo run -p raftvault-cli -- balance --accou 5 --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+cargo run -p raftvault-cli -- balance --account 27 --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running `target/debug/raftvault-cli balance --account 5 --coordinators '127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003'`
+------------------------------------------------------------------
+PrintBalance: Account 5
+  127.0.0.1:51001              node=401    dc=1    balance=7
+  127.0.0.1:51002              node=402    dc=2    balance=7
+  127.0.0.1:51003              node=403    dc=3    balance=7
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running `target/debug/raftvault-cli balance --account 27 --coordinators '127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003'`
+------------------------------------------------------------------
+PrintBalance: Account 27
+  127.0.0.1:51001              node=401    dc=1    balance=13
+  127.0.0.1:51002              node=402    dc=2    balance=13
+  127.0.0.1:51003              node=403    dc=3    balance=13
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » ./scripts/node.sh stop coordinator 2                             younghypo@MacBookPro
+
+[node.sh] Stopping coordinator DC2 (port=51002)...
+[node.sh] Done.
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » ./scripts/node.sh stop shard 2 1                                 younghypo@MacBookPro
+[node.sh] Stopping shard DC2/Shard1 (port=51021)...
+[node.sh] Done.
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » ./scripts/node.sh stop shard 2 2                                 younghypo@MacBookPro
+[node.shtopping shard DC2/Shard2 (port=51022)...
+[node.sh] Done.
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » ./scripts/node.sh stop shard 2 3                                 younghypo@MacBookPro
+[node.sh] Stopping shard DC2/Shard3 (port=51023)...
+[node.sh] Done.
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » ./scripts/node.sh status                                         younghypo@MacBookPro
+=== Running Coordinators ===
+DC       Port     PID       
+1        51001    22395     
+2        51002    (stopped) 
+3        51003    22395
+22397
+
+=== Running Shards ===
+DC       Shard    Port     PID       
+1        1        51011    22376     
+1        2        51012    22377     
+1        3        51013    22378     
+2        1        51021    (stopped) 
+2        2        51022  (stopped) 
+2        3        51023    (stopped) 
+3        1        51031    22382     
+3        2        51032    22383     
+3        3        51033    22384     
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » cargo run -p raftvault-cli -- leader --coordinators 127.0.0.1:51001,127.0.0.1:51003
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target/debug/raftvault-cli leader --coordinators '127.0.0.1:51001,127.0.0.1:51003'`
+leader_id: 401
+leader_endpoint: 127.0.0.1:51001
+(base) -----------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » cargo run -p raftvault-cli -- transfer --endpoint 127.0.0.1:51001 -from 2 --to 12 --amount 3 --client-id 1 --serial 2
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running `target/debug/raftvault-cli transfer --endpoint '127.0.0.1:51001' --from 2 --to 12 --amount 3 --client-id 1 --serial 2`
+Committed transaction
+   tx_id      : cli-1-2
+   raft_index : 2
+   raft_term  : 2
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » cargo run -p raftvault-cli -- balance --account 2 --coordinators 127.0.0.1:51001,127.0.0.1:51003
+cargo run -p raftvault-cli -- balance --account 12 --coordinators 127.0.0.1:51001,127.0.0.1:51003
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target/debug/raftvault-cli balance --account 2 --coordinators '127.0.0.1:51001,127.0.0.1:51003'`
+-----------------------------------------------------------------
+PrintBalance: Account 2
+  127.0.0.1:51001              node=401    dc=1    balance=7
+  127.0.0.1:51003              node=403    dc=3    balance=7
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running `target/debug/raftvault-cli balance --account 12 --coordinators '127.0.0.1:51001,127.0.0.1:51003'`
+------------------------------------------------------------------
+PrintBalance: Account 12
+  127.0.0.1:51001              node=401    dc=1    balance=13
+  127.0.0.1:51003              node=403    dc=3    balance=13
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » cargo run -p raftvault-cli -- balance --account 2 --coordinators127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+cargo run -p raftvault-cli -- balance --account 12 --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running `target/debug/raftvault-cli balance --account 2 --coordinators '127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003'`
+------------------------------------------------------------------
+PrintBalance: Account 2
+  127.0.0.1:51001              node=401    dc=1    balance=7
+  127.0.0.1:51002              UNREACHABLE (transport error)
+  127.0.0.1:51003              node=403    dc=3    balance=7
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target/debug/raftvault-cli balance --account 12 --coordinators '127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003'`
+------------------------------------------------------------------
+PrintBalance: Account 12
+  127.0.0.1:51001              node=401    dc=1    balance=13
+  127.0.0.1:51002              UNREACHABLE (transport error)
+  127.0.0.1:51003              node=403    dc=3    balance=13
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » cargo run -p raftvault-cli -- balance --account 2 --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+cargo run -p raftvault-cli -- balance --account 12 --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target/debug/raftvault-cli balance --account 2 --coordinators '127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003'`
+------------------------------------------------------------------
+rintBalance: Account 2
+  127.0.0.1:51001              node=401    dc=1    balance=7
+  127.0.0.1:51002              UNREACHABLE (transport error)
+  127.0.0.1:51003              node=403    dc=3    balance=7
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target/debug/raftvault-cli balance --account 12 --coordinators '127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003'`
+------------------------------------------------------------------
+PrintBalance: Account 12
+  127.0.0.1:51001              node=401    dc=1    balance=13
+  127.0.0.1:51002              UNREACHABLE (transport error)
+  127.0.0.1:51003              node=403    dc=3    balance=13
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » ./scripts/node.sh start coordinator 2                            younghypo@MacBookPro
+[node.sh] Starting coordinator DC2 (node_id=402, port=51002)...
+[node.sh] PID=26985 — logs: data/coord_402.log
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » ./scripts/node.sh start shard 2 1                                younghypo@MacBookPro
+[node.sh] Starting shard DC2/Shard1 (node_id=2011, port=51021)...
+[node.sh] PID=27224 — logs: data/shard_2011.log
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » ./scripts/node.sh sard 2 2                                younghypo@MacBookPro
+[node.sh] Starting shard DC2/Shard2 (node_id=2012, port=51022)...
+[node.sh] PID=27422 — logs: data/shard_2012.log
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » ./scripts/node.sh start shard 2 3                                younghypo@MacBookPro
+[node.sh] Starting shard DC2/Shard3 (node_id=2013, port=51023)...
+de.sh] PID=27628 — logs: data/shard_2013.log
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) » cargo run -p raftvault-cli -- balance --account 2 --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+ca run -p raftvault-cli -- balance --account 12 --coordinators 127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target/debug/raftvault-cli balance --account 2 --coordinators '127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003'`
+------------------------------------------------------------------
+PrintBalance: Account 2
+  127.0.0.1:51001              node=401    dc=1    balance=7
+  127.0.0.1:51002              node=402    dc=2    balance=10
+  127.0.0.1:51003              node=403    dc=3    balance=7
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running `target/debug/raftvault-cli balance --account 12 --coordinators '127.0.0.1:51001,127.0.0.1:51002,127.0.0.1:51003'`
+------------------------------------------------------------------
+PrintBalance: Account 12
+  127.0.0.1:51001              node=401    dc=1    balance=13
+  127.0.0.1:51002              node=402    dc=2    balance=10
+  127.0.0.1:51003              node=403    dc=3    balance=13
+(base) ------------------------------------------------------------------------------------------------------------------------
+~/WorkStation/rust/raftvault (master*) »                                                                 younghypo@MacBookPro
