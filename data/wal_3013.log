@@ -1,0 +1,2 @@
+{"Prepare":{"id":{"tx_id":"cli-1-1","raft_index":1,"raft_term":1},"transfer":{"tx_id":"cli-1-1","from_account":5,"to_account":27,"amount":3,"client_id":1,"serial_number":1},"locked_accounts":[27],"lease_deadline_unix_ms":1772843239252}}
+{"Decide":[{"tx_id":"cli-1-1","raft_index":1,"raft_term":1},1]}

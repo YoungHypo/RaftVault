@@ -1,0 +1,37 @@
+{
+  "current_term": 2,
+  "voted_for": 401,
+  "log": [
+    {
+      "index": 1,
+      "term": 1,
+      "transfer": {
+        "tx_id": "cli-1-1",
+        "from_account": 5,
+        "to_account": 27,
+        "amount": 3,
+        "client_id": 1,
+        "serial_number": 1
+      },
+      "decision": 1
+    },
+    {
+      "index": 2,
+      "term": 2,
+      "transfer": {
+        "tx_id": "cli-1-2",
+        "from_account": 2,
+        "to_account": 12,
+        "amount": 3,
+        "client_id": 1,
+        "serial_number": 2
+      },
+      "decision": 1
+    }
+  ],
+  "committed_at_unix_ms_by_index": {
+    "1": 1772843234379,
+    "2": 1772843277546
+  },
+  "commit_index": 2
+}
