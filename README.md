@@ -1,3 +1,5 @@
+
+
 # RaftVault
 
 > A distributed banking transfer system that combines Raft consensus with Two-Phase Commit (2PC) across replicated data centers.
@@ -157,7 +159,7 @@ cargo build --workspace
 This boots:
 
 - `3` coordinators on `127.0.0.1:51001-51003`
-- `9` shards on `127.0.0.1:51011-51033`
+- `9` shards on `127.0.0.1:51011-51013, 127.0.0.1:51021-51023, 127.0.0.1:51031-51033`
 
 ```bash
 bash scripts/start_cluster.sh
@@ -296,4 +298,3 @@ The current implementation and scripts demonstrate the following fault-tolerance
 
 - CLI walkthrough: [`docs/CLI_DEMO_GUIDE.md`](docs/CLI_DEMO_GUIDE.md)
 - Protobuf contract: [`proto/protos/raftvault.proto`](proto/protos/raftvault.proto)
-
